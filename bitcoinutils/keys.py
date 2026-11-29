@@ -443,9 +443,13 @@ class PrivateKey:
             new_S_as_bigint = Secp256k1Params._order - S_as_bigint
             # convert bigint to bytes
             # new_S = h_to_b(i_to_h64(new_S_as_bigint))
-            # DER integers are minimal (BIP66) so no leading zero bytes; the
-            # new S is below 2^255 so it never needs a sign byte either
+            # DER integers are minimal (BIP66) so no zero padding to 32 bytes
             new_S = i_to_b(new_S_as_bigint)
+            # DER integers are also signed. A new S shorter than 32 bytes can
+            # start with a byte of 0x80 or more and then needs a zero byte in
+            # front or it reads as a negative number
+            if new_S[0] & 0x80:
+                new_S = b"\x00" + new_S
             # reduce appropriate lengths
             length_total -= length_s - len(new_S)
             length_s = len(new_S)

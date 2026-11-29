@@ -27,7 +27,12 @@ from bitcoinutils.keys import (
 )
 from bitcoinutils.script import Script
 from bitcoinutils.hdwallet import HDWallet
-from bitcoinutils.utils import add_magic_prefix, h_to_b, is_address_bech32
+from bitcoinutils.utils import (
+    Secp256k1Params,
+    add_magic_prefix,
+    h_to_b,
+    is_address_bech32,
+)
 from base64 import b64decode
 
 
@@ -285,6 +290,72 @@ class TestSignAndVerify(unittest.TestCase):
         self.assertTrue(
             self.pub.key.verify_digest(der, digest, sigdecode=sigdecode_der)
         )
+
+    def test_sign_input_short_low_s_keeps_sign_byte(self):
+        # for this digest (order - S) is 31 bytes long and its first byte is
+        # 0xcb. Without a zero byte in front DER reads it as negative.
+        set_security_warnings(False)
+        digest = hashlib.sha256((181).to_bytes(4, "big")).digest()
+        signature = h_to_b(self.priv._sign_input(digest))
+        der = signature[:-1]
+        length_r = der[3]
+        length_s = der[5 + length_r]
+        s_bytes = der[6 + length_r :]
+        self.assertEqual(length_s, len(s_bytes))
+        self.assertEqual(length_s, 32)
+        self.assertEqual(s_bytes[0], 0)
+        self.assertGreaterEqual(s_bytes[1], 0x80)
+        self.assertTrue(self._is_strict_der(signature))
+        self.assertTrue(
+            self.pub.key.verify_digest(der, digest, sigdecode=sigdecode_der)
+        )
+
+    def test_sign_input_is_strict_der_for_many_digests(self):
+        # covers both edge cases of the low S flip: a short S (digest 191)
+        # and a short S with the high bit set (digest 181)
+        set_security_warnings(False)
+        half_order = Secp256k1Params._order // 2
+        for i in range(2500):
+            digest = hashlib.sha256(i.to_bytes(4, "big")).digest()
+            signature = h_to_b(self.priv._sign_input(digest))
+            self.assertTrue(self._is_strict_der(signature), f"digest {i}")
+            der = signature[:-1]
+            _, s = sigdecode_der(der, Secp256k1Params._order)
+            self.assertLessEqual(s, half_order, f"digest {i}")
+            self.assertTrue(
+                self.pub.key.verify_digest(der, digest, sigdecode=sigdecode_der),
+                f"digest {i}",
+            )
+
+    @staticmethod
+    def _is_strict_der(sig: bytes) -> bool:
+        """BIP66 strict encoding check for a signature with its sighash byte
+
+        Follows IsValidSignatureEncoding of Bitcoin Core.
+        """
+        if len(sig) < 9 or len(sig) > 73:
+            return False
+        if sig[0] != 0x30 or sig[1] != len(sig) - 3:
+            return False
+        length_r = sig[3]
+        if 5 + length_r >= len(sig):
+            return False
+        length_s = sig[5 + length_r]
+        if length_r + length_s + 7 != len(sig):
+            return False
+        if sig[2] != 0x02 or length_r == 0 or sig[4] & 0x80:
+            return False
+        if length_r > 1 and sig[4] == 0x00 and not sig[5] & 0x80:
+            return False
+        if sig[length_r + 4] != 0x02 or length_s == 0 or sig[length_r + 6] & 0x80:
+            return False
+        if (
+            length_s > 1
+            and sig[length_r + 6] == 0x00
+            and not sig[length_r + 7] & 0x80
+        ):
+            return False
+        return True
 
     def test_verify_external(self):
         self.assertTrue(
