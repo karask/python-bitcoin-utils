@@ -58,6 +58,7 @@ from bitcoinutils.utils import (
     b_to_h,
     h_to_b,
     b_to_i,
+    i_to_b,
     i_to_b32,
     tweak_taproot_pubkey,
     tweak_taproot_privkey,
@@ -442,12 +443,16 @@ class PrivateKey:
             new_S_as_bigint = Secp256k1Params._order - S_as_bigint
             # convert bigint to bytes
             # new_S = h_to_b(i_to_h64(new_S_as_bigint))
-            new_S = i_to_b32(new_S_as_bigint)
-            # new value should be 32 bytes
-            assert len(new_S) == 0x20
+            # DER integers are minimal (BIP66) so no zero padding to 32 bytes
+            new_S = i_to_b(new_S_as_bigint)
+            # DER integers are also signed. A new S shorter than 32 bytes can
+            # start with a byte of 0x80 or more and then needs a zero byte in
+            # front or it reads as a negative number
+            if new_S[0] & 0x80:
+                new_S = b"\x00" + new_S
             # reduce appropriate lengths
-            length_s -= 1
-            length_total -= 1
+            length_total -= length_s - len(new_S)
+            length_s = len(new_S)
         else:
             new_S = S
 
