@@ -387,7 +387,7 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
         return Descriptor(name, (raw_args[0],))
 
     if name in ("multi", "sortedmulti"):
-        if len(raw_args) < 3 or not isinstance(raw_args[0], int):
+        if len(raw_args) < 2 or not isinstance(raw_args[0], int):
             raise DescriptorError(f"{name}() expects threshold and public keys")
         threshold = raw_args[0]
         key_args = raw_args[1:]
