@@ -1359,6 +1359,9 @@ class P2wpkhAddress(SegwitAddress):
             version=P2WPKH_ADDRESS_V0,
         )  # non-variable version
 
+        if len(h_to_b(self.witness_program)) != 20:
+            raise ValueError("A P2WPKH witness program must be 20 bytes.")
+
     def to_script_pub_key(self) -> Script:
         """Returns the scriptPubKey of a P2WPKH witness script"""
         return Script(["OP_0", self.to_witness_program()])
