@@ -487,6 +487,15 @@ class TestP2WPKHAddresses(unittest.TestCase):
         with self.assertRaises(ValueError):
             P2wshAddress.from_address(self.correct_p2wpkh_address)
 
+    def test_p2wpkh_rejects_p2wsh_address(self):
+        with self.assertRaises(ValueError):
+            P2wpkhAddress.from_address(self.correct_p2wsh_address)
+        p2wsh_program = P2wshAddress.from_address(
+            self.correct_p2wsh_address
+        ).to_witness_program()
+        with self.assertRaises(ValueError):
+            P2wpkhAddress.from_witness_program(p2wsh_program)
+
     def test_p2sh_p2wsh_creation_1multisig(self):
         p2wpkh_key = PrivateKey.from_wif(
             "cNn8itYxAng4xR4eMtrPsrPpDpTdVNuw7Jb6kfhFYZ8DLSZBCg37"
