@@ -1388,11 +1388,17 @@ class P2wshAddress(SegwitAddress):
         script: Optional[Script] = None,
         version: str = P2WSH_ADDRESS_V0,
     ) -> None:
-        """Allow creation only from hash160 of public key"""
+        """Create from an address, a witness program, or a witness script"""
 
         super().__init__(
-            address=None, witness_program=None, script=script, version=P2WSH_ADDRESS_V0
+            address=address,
+            witness_program=witness_program,
+            script=script,
+            version=P2WSH_ADDRESS_V0,
         )  # non-variable version
+
+        if len(h_to_b(self.witness_program)) != 32:
+            raise ValueError("A P2WSH witness program must be 32 bytes.")
 
     def to_script_pub_key(self) -> Script:
         """Returns the scriptPubKey of a P2WPKH witness script"""
