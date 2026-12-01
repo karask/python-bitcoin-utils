@@ -106,6 +106,23 @@ class TestDescriptors(unittest.TestCase):
             Script(["OP_2", PUB1, PUB2, PUB3, "OP_3", "OP_CHECKMULTISIG"]),
         )
 
+    def test_multisig_descriptor_accepts_a_single_key(self):
+        # BIP-383: multi() and sortedmulti() take one or more public keys
+        inner = Script(["OP_1", PUB1, "OP_1", "OP_CHECKMULTISIG"])
+        for name in ("multi", "sortedmulti"):
+            desc = parse_descriptor(f"{name}(1,{PUB1})")
+            self.assertEqual(desc.to_string(), f"{name}(1,{PUB1})")
+            self.assertEqual(desc.to_script_pub_key(), inner)
+
+        wsh = parse_descriptor(f"wsh(multi(1,{PUB1}))")
+        self.assertEqual(wsh.to_script_pub_key(), inner.to_p2wsh_script_pub_key())
+
+    def test_multisig_descriptor_still_requires_a_key(self):
+        for desc in ("multi(1)", f"multi(2,{PUB1})", f"multi(0,{PUB1})"):
+            with self.subTest(desc=desc):
+                with self.assertRaises(DescriptorError):
+                    parse_descriptor(desc)
+
     def test_wsh_and_sh_wsh_multisig_descriptors(self):
         inner = Script(["OP_2", PUB1, PUB2, PUB3, "OP_3", "OP_CHECKMULTISIG"])
         wsh = parse_descriptor(f"wsh(multi(2,{PUB1},{PUB2},{PUB3}))")
