@@ -209,6 +209,21 @@ class TestP2pkhAddresses(unittest.TestCase):
         a2 = P2pkhAddress.from_address(self.addressc)
         self.assertEqual(a2.to_hash160(), self.hash160c)
 
+    def test_rejects_wrong_payload_length(self):
+        # valid base58check with the right version byte but a 19 or 21 byte hash
+        for addr in (
+            "1MSp9Dq1gadqWMGiytTxHRVkfCkQ8nCu",
+            "17sJVfvMWz5aMVTuwpRkaD97VcGzqH2pF78",
+        ):
+            with self.assertRaises(ValueError):
+                P2pkhAddress.from_address(addr)
+        for addr in (
+            "Tnpmmouts5GZTZc1YSKSX6gD4NtMZGNS",
+            "9zuvZzutHnzhrJGNq9S6WudWVDxnFMdxijK",
+        ):
+            with self.assertRaises(ValueError):
+                P2shAddress.from_address(addr)
+
 
 class TestSignAndVerify(unittest.TestCase):
     def tearDown(self):

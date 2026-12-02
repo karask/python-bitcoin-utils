@@ -1062,6 +1062,10 @@ class Address(ABC):
         network_prefix = data_checksum[:1]
         checksum = data_checksum[-4:]
 
+        # 1 byte version + 20 byte hash160
+        if len(data) != 21:
+            return False
+
         # check correct network (depending on address type)
         if self.get_type() == P2PKH_ADDRESS:
             if network_prefix != NETWORK_P2PKH_PREFIXES[get_network()]:
