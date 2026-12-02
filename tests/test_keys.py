@@ -604,6 +604,11 @@ class TestHDWallet(unittest.TestCase):
         address = hdw.get_private_key().get_public_key().get_address()
         self.assertEqual(address.to_string(), self.legacy_address_m_44_1h_0h_0_3)
 
+    def test_legacy_address_from_mnemonic_and_path(self):
+        hdw = HDWallet(mnemonic=self.mnemonic, path="m/44'/1'/0'/0/3")
+        address = hdw.get_private_key().get_public_key().get_address()
+        self.assertEqual(address.to_string(), self.legacy_address_m_44_1h_0h_0_3)
+
     def test_taproot_example_xprivkey_paths(self):
         hdw = HDWallet(
             xprivate_key=self.taproot_xprivkey,

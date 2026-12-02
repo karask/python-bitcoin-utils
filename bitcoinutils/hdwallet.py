@@ -208,6 +208,8 @@ class HDWallet:
             )
             self._private_key = self._root_private_key
             self._chain_code = self._root_chain_code
+            if path is not None:
+                self.from_path(path)
 
         if xprivate_key:
             if path is None:
