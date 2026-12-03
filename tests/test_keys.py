@@ -24,6 +24,7 @@ from bitcoinutils.keys import (
     P2shAddress,
     P2wpkhAddress,
     P2wshAddress,
+    P2trAddress,
 )
 from bitcoinutils.script import Script
 from bitcoinutils.hdwallet import HDWallet
@@ -579,6 +580,18 @@ class TestP2trAddresses(unittest.TestCase):
         pubkey = self.priv_odd.get_public_key()
         addr = pubkey.get_taproot_address()
         self.assertTrue(addr.to_witness_program(), self.correct_odd_tweaked_pk)
+
+    def test_p2tr_rejects_non_32_byte_program(self):
+        # BIP-350 valid v1 address with a 40 byte program. Not a taproot output
+        setup("mainnet")
+        v1_40_bytes = (
+            "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7kt5nd6y"
+        )
+        with self.assertRaises(ValueError):
+            P2trAddress.from_address(v1_40_bytes)
+        with self.assertRaises(ValueError):
+            P2trAddress.from_witness_program("751e76e8199196d454941c45d1b3a323f1433bd6")
+        setup("testnet")
 
 
 class TestHDWallet(unittest.TestCase):

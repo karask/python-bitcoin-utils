@@ -1446,6 +1446,9 @@ class P2trAddress(SegwitAddress):
             version=P2TR_ADDRESS_V1,
         )
 
+        if len(h_to_b(self.witness_program)) != 32:
+            raise ValueError("A P2TR witness program must be 32 bytes.")
+
     def to_script_pub_key(self) -> Script:
         """Returns the scriptPubKey of a P2TR witness script"""
         return Script(["OP_1", self.to_witness_program()])
