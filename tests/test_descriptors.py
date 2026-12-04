@@ -223,6 +223,14 @@ class TestDescriptors(unittest.TestCase):
                     with self.assertRaises(DescriptorError):
                         parse_descriptor(f"{function}({prefix}{coordinates})")
 
+    def test_xonly_key_rejected_outside_tr(self):
+        # x-only keys are only valid inside tr(). pkh() used to take one and
+        # silently return the address of the uncompressed key.
+        for function in ("pk", "pkh"):
+            with self.subTest(function=function):
+                with self.assertRaises(DescriptorError):
+                    parse_descriptor(f"{function}({XONLY_PUB1})")
+
     def test_public_keys_with_invalid_curve_points_rejected(self):
         xonly = "5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1111"
         invalid = (xonly, "02" + xonly, "03" + xonly, "04" + "11" * 64)
