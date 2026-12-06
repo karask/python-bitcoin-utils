@@ -356,6 +356,31 @@ def _hash256(data: bytes) -> bytes:
     return hashlib.sha256(hashlib.sha256(data).digest()).digest()
 
 
+def _remove_codeseparators(script_bytes: bytes) -> bytes:
+    """Remove the OP_CODESEPARATOR op codes of a script, as the legacy
+    signature hash requires. Bytes of 0xab inside pushed data are kept."""
+
+    result = b""
+    start = 0
+    index = 0
+    while index < len(script_bytes):
+        opcode = script_bytes[index]
+        end = index + 1
+        if opcode <= 0x4B:
+            end += opcode
+        elif opcode <= 0x4E:
+            size = 1 << (opcode - 0x4C)
+            end += size + int.from_bytes(script_bytes[end : end + size], "little")
+        # a push cut short by the end of the script; the rest is kept as it is
+        if end > len(script_bytes):
+            break
+        if opcode == 0xAB:
+            result += script_bytes[start:index]
+            start = end
+        index = end
+    return result + script_bytes[start:]
+
+
 def _serialize_outputs(outputs: list[TxOutput]) -> bytes:
     """Serialize transaction outputs without a count prefix."""
 
@@ -755,13 +780,12 @@ class Transaction:
         for txin in tmp_tx.inputs:
             txin.script_sig = Script([])
 
-        #
-        # TODO Deal with (delete?) script's OP_CODESEPARATORs, if any
         # Very early versions of Bitcoin were using a different design for
         # scripts that were flawed. OP_CODESEPARATOR has no purpose currently
         # but we could not delete it for compatibility purposes. If it exists
         # in a script it needs to be removed.
-        #
+        if "OP_CODESEPARATOR" in script.script:
+            script = Script.from_raw(_remove_codeseparators(script.to_bytes()))
 
         # the temporary transaction's scriptSig needs to be set to the
         # scriptPubKey of the UTXO we are trying to spend - this is required to
