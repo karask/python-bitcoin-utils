@@ -452,8 +452,9 @@ def _validate_descriptor(
     elif name in ("addr", "raw"):
         if not is_top_level:
             raise DescriptorError(f"{name}() is only supported at the top level")
-    elif name in ("pk", "pkh", "multi", "sortedmulti"):
-        return
+    elif name in ("pk", "pkh"):
+        if desc._key(0).is_x_only():
+            raise DescriptorError(f"{name}() does not accept x-only public keys")
 
 
 def _parse_address(address: str) -> Address | SegwitAddress:

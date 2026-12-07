@@ -211,12 +211,14 @@ class PrivateKey:
         # remove network prefix
         key_bytes = key_bytes[1:]
 
-        # check length of bytes and if > 32 then compressed
+        # 32 bytes for WIF or 32 bytes plus a 0x01 suffix for WIFC
         # use this to instantite an ecdsa key
-        if len(key_bytes) > 32:
+        if len(key_bytes) == 33 and key_bytes[32] == 0x01:
             self.key = SigningKey.from_string(key_bytes[:-1], curve=SECP256k1)
-        else:
+        elif len(key_bytes) == 32:
             self.key = SigningKey.from_string(key_bytes, curve=SECP256k1)
+        else:
+            raise ValueError("Invalid WIF key length or compression flag.")
 
     def to_wif(self, compressed: bool = True) -> str:
         """Returns key in WIFC or WIF string
