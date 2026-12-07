@@ -139,15 +139,17 @@ class PrivateKey:
         readability. They are not side-channel hardened.
         """
 
-        if not secret_exponent and not wif and not b:
+        # compare with None so that empty values like "" or b"" are rejected
+        # as invalid keys instead of silently creating a random key
+        if secret_exponent is None and wif is None and b is None:
             _warn_about_private_key_use()
             self.key = SigningKey.generate(curve=SECP256k1)
         else:
-            if wif:
+            if wif is not None:
                 self._from_wif(wif)
-            elif b:
+            elif b is not None:
                 self._from_bytes(b)
-            elif secret_exponent:
+            elif secret_exponent is not None:
                 self.key = SigningKey.from_secret_exponent(
                     secret_exponent, curve=SECP256k1
                 )
