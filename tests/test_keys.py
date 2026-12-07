@@ -73,6 +73,16 @@ class TestPrivateKeys(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PrivateKey.from_wif(wif)
 
+    def test_empty_values_rejected(self):
+        # empty values used to be treated as "no value" and silently
+        # returned a new random key
+        with self.assertRaises(ValueError):
+            PrivateKey.from_wif("")
+        with self.assertRaises(ValueError):
+            PrivateKey.from_bytes(b"")
+        with self.assertRaises(Exception):
+            PrivateKey(secret_exponent=0)
+
     def test_exponent_creation(self):
         p = PrivateKey(secret_exponent=1)
         self.assertEqual(p.to_bytes(), self.key_bytes)
