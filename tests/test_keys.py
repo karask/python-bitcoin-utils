@@ -61,6 +61,18 @@ class TestPrivateKeys(unittest.TestCase):
         self.assertEqual(p.to_bytes(), self.key_bytes)
         self.assertEqual(p.to_wif(compressed=False), self.key_wif)
 
+    def test_wif_with_bad_compression_flag(self):
+        # from Bitcoin Core's key_io_invalid.json: a 33 byte payload whose
+        # last byte is not 0x01
+        setup("testnet")
+        for wif in [
+            "cPTVQ1hbo4qdoysf6Jx5GthqucNmdfqt6J2pZRFeXv8Ep7Kmjqud",
+            "cQbR2Ny85XFBzUMx3Ed6HsTLw2pVruSgPvt5AofnBUnhiv86gYeW",
+            "cQe12pqwPR6ExtZKfrKf1q4b3CTh1Qi7MwuvMvzs79nWXDvESfBJ",
+        ]:
+            with self.assertRaises(ValueError):
+                PrivateKey.from_wif(wif)
+
     def test_exponent_creation(self):
         p = PrivateKey(secret_exponent=1)
         self.assertEqual(p.to_bytes(), self.key_bytes)
