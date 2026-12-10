@@ -14,6 +14,7 @@ import unittest
 
 from bitcoinutils.setup import setup
 from bitcoinutils.transactions import Transaction
+from bitcoinutils.utils import h_to_b, parse_compact_size
 
 
 class TestFromRaw(unittest.TestCase):
@@ -25,6 +26,48 @@ class TestFromRaw(unittest.TestCase):
         tx_from_raw = Transaction.from_raw(self.raw_coinbase_tx)
 
         self.assertEqual(tx_from_raw.to_hex(), self.raw_coinbase_tx)
+
+
+class TestNonCanonicalCompactSize(unittest.TestCase):
+    def test_parse_compact_size(self):
+        # the cases of the noncanonical test in Bitcoin Core's
+        # src/test/serialize_tests.cpp
+        for data in (
+            "fd0000",
+            "fdfc00",
+            "fe00000000",
+            "feffff0000",
+            "ff0000000000000000",
+            "ffffffff0100000000",
+        ):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    parse_compact_size(h_to_b(data))
+
+        for data, count in (
+            ("fc", 0xFC),
+            ("fdfd00", 0xFD),
+            ("fdffff", 0xFFFF),
+            ("fe00000100", 0x10000),
+            ("ff0000000001000000", 0x100000000),
+        ):
+            with self.subTest(data=data):
+                self.assertEqual(
+                    parse_compact_size(h_to_b(data)), (count, len(data) // 2)
+                )
+
+    def test_tx_from_raw(self):
+        # the input count of 1 is encoded with 3 bytes (fd0100); Bitcoin Core
+        # can't decode the tx and its txid isn't the hash of these bytes
+        raw = (
+            "01000000fd0100"
+            "36641869ca081e70f394c6948e8af409e18b619df2ed74aa106c1ca29787b96e"
+            "0100000000ffffffff0200e9a435000000001976a914389ffce9cd9ae88dcc06"
+            "31e88a821ffdbe9bfe2688acc0832f05000000001976a9147480a33f950689af"
+            "511e6e84c138dbbd3c3ee41588ac00000000"
+        )
+        with self.assertRaises(ValueError):
+            Transaction.from_raw(raw)
 
 
 if __name__ == "__main__":
