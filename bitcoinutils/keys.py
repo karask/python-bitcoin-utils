@@ -790,7 +790,7 @@ class PublicKey:
 
         # get signature prefix, compressed and recid (which key is odd/even)
         prefix = sig[0]
-        if prefix < 27 or prefix > 35:
+        if prefix < 27 or prefix > 34:
             return False
         if prefix >= 31:
             compressed = True
@@ -815,6 +815,8 @@ class PublicKey:
 
         # get R's y coordinate (y**2 = x**3 + 7)
         y_values = sqrt_mod((x**3 + 7) % Secp256k1Params._p, Secp256k1Params._p, True)
+        if not y_values:
+            return False
         if (y_values[0] - recid) % 2 == 0:  # type: ignore
             y = y_values[0]  # type: ignore
         else:
