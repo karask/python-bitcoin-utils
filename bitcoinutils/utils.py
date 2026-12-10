@@ -233,16 +233,22 @@ def encode_varint(i: int) -> bytes:
 def parse_compact_size(data: bytes) -> tuple:
     """
     Parse variable integer. Returns (count, size)
+
+    Like Bitcoin Core, a value encoded with more bytes than needed
+    (non-canonical) is rejected.
     """
     first_byte = data[0]
     if first_byte < 0xFD:
         return (first_byte, 1)
     elif first_byte == 0xFD:
-        return (struct.unpack("<H", data[1:3])[0], 3)
+        count, size, minimum = struct.unpack("<H", data[1:3])[0], 3, 0xFD
     elif first_byte == 0xFE:
-        return (struct.unpack("<I", data[1:5])[0], 5)
-    elif first_byte == 0xFF:
-        return (struct.unpack("<Q", data[1:9])[0], 9)
+        count, size, minimum = struct.unpack("<I", data[1:5])[0], 5, 0x10000
+    else:
+        count, size, minimum = struct.unpack("<Q", data[1:9])[0], 9, 0x100000000
+    if count < minimum:
+        raise ValueError("Non-canonical CompactSize encoding")
+    return (count, size)
 
 
 def get_transaction_length(data: bytes) -> int:
