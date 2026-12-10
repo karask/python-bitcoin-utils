@@ -455,6 +455,13 @@ def _validate_descriptor(
     elif name in ("pk", "pkh"):
         if desc._key(0).is_x_only():
             raise DescriptorError(f"{name}() does not accept x-only public keys")
+    elif name in ("multi", "sortedmulti"):
+        # BIP-383: bare multisig can have at most 3 keys, and inside sh() the
+        # script is the redeem script, a single push of at most 520 bytes
+        if is_top_level and len(desc.args) - 1 > 3:
+            raise DescriptorError("Bare multisig can have at most 3 public keys")
+        if parent == "sh" and len(desc._multisig_script().to_bytes()) > 520:
+            raise DescriptorError("P2SH redeem script is larger than 520 bytes")
 
 
 def _parse_address(address: str) -> Address | SegwitAddress:
