@@ -886,7 +886,9 @@ class Transaction:
 
         # acquiring the signature type
         basic_sig_hash_type = sighash & 0x1F
-        anyone_can_pay = sighash & 0xF0 == SIGHASH_ANYONECANPAY
+        # as in Bitcoin Core, the 0x80 bit alone decides ANYONECANPAY, whatever
+        # the other high bits of the sighash type are
+        anyone_can_pay = bool(sighash & SIGHASH_ANYONECANPAY)
         sign_all = (basic_sig_hash_type != SIGHASH_SINGLE) and (
             basic_sig_hash_type != SIGHASH_NONE
         )
