@@ -647,7 +647,13 @@ class Transaction:
                 # so that witnesses stay parallel to inputs
                 witnesses.append(TxWitnessInput(stack=witnesses_tmp))
 
-        # Read locktime (4 bytes)
+        # Read locktime (4 bytes); like Bitcoin Core, reject data that ends
+        # before it or that goes on after it
+        if len(rawtx) != cursor + 4:
+            raise ValueError(
+                f"Invalid transaction length: expected {cursor + 4} bytes, "
+                f"got {len(rawtx)}"
+            )
         locktime = rawtx[cursor : cursor + 4]
 
         # Returning the Transaction object

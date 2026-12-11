@@ -27,6 +27,28 @@ class TestFromRaw(unittest.TestCase):
 
         self.assertEqual(tx_from_raw.to_hex(), self.raw_coinbase_tx)
 
+    def test_tx_with_missing_or_extra_bytes(self):
+        # Bitcoin Core can't decode a tx whose data ends early (here in the
+        # locktime or in the last witness item) or goes on after the locktime
+        raw_tx = (
+            "0100000001"
+            "36641869ca081e70f394c6948e8af409e18b619df2ed74aa106c1ca29787b96e"
+            "0100000000ffffffff0200e9a435000000001976a914389ffce9cd9ae88dcc06"
+            "31e88a821ffdbe9bfe2688acc0832f05000000001976a9147480a33f950689af"
+            "511e6e84c138dbbd3c3ee41588ac00000000"
+        )
+        self.assertEqual(Transaction.from_raw(raw_tx).to_hex(), raw_tx)
+        for case, raw in (
+            ("locktime cut short", raw_tx[:-2]),
+            ("no locktime", raw_tx[:-8]),
+            ("extra byte", raw_tx + "00"),
+            ("witness item cut short", self.raw_coinbase_tx[:-10]),
+            ("extra bytes after segwit tx", self.raw_coinbase_tx + "00000000"),
+        ):
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError):
+                    Transaction.from_raw(raw)
+
 
 class TestNonCanonicalCompactSize(unittest.TestCase):
     def test_parse_compact_size(self):
