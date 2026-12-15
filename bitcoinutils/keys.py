@@ -27,6 +27,7 @@ from ecdsa import (  # type: ignore
     SigningKey,
     VerifyingKey,
     SECP256k1,
+    BadSignatureError,
     numbertheory,
     ellipticcurve,
 )
@@ -805,9 +806,13 @@ class PublicKey:
 
         # get signature's r and s
         r, s = sigdecode_string(sig[1:], Secp256k1Params._order)
+        if not (0 < r < Secp256k1Params._order and 0 < s < Secp256k1Params._order):
+            return False
 
         # ger R's x coordinate
         x = r + (recid // 2) * Secp256k1Params._order
+        if x >= Secp256k1Params._p:
+            return False
 
         # get R's y coordinate (y**2 = x**3 + 7)
         y_values = sqrt_mod((x**3 + 7) % Secp256k1Params._p, Secp256k1Params._p, True)
@@ -835,7 +840,10 @@ class PublicKey:
         public_key = VerifyingKey.from_public_point(Q, curve=SECP256k1)
         key_hex = b_to_h(public_key.to_string())
         pubkey = PublicKey.from_hex("04" + key_hex)
-        if not pubkey.verify(signature, message):
+        try:
+            if not pubkey.verify(signature, message):
+                return False
+        except BadSignatureError:
             return False
 
         # confirm that the address provided corresponds to that public key
