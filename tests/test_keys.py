@@ -13,6 +13,7 @@
 import hashlib
 import unittest
 import warnings
+from base64 import b64decode, b64encode
 
 from ecdsa.util import sigdecode_der  # type: ignore
 
@@ -275,6 +276,19 @@ class TestSignAndVerify(unittest.TestCase):
         assert signature is not None
         self.assertEqual(signature, self.deterministic_signature)
         self.assertTrue(PublicKey.verify_message(self.address, signature, self.message))
+
+    def test_verify_invalid_signature(self):
+        sig = b64decode(self.deterministic_signature)
+        # r = 5 is not the x coordinate of any curve point
+        bad_r = bytes([31]) + (5).to_bytes(32, "big") + sig[33:]
+        bad_prefix = bytes([35]) + sig[1:]
+        n = Secp256k1Params._order
+        zero_s = sig[:33] + bytes(32)
+        r_is_n = sig[:1] + n.to_bytes(32, "big") + sig[33:]
+        x_over_p = bytes([33]) + (n - 1).to_bytes(32, "big") + sig[33:]
+        for bad in (bad_r, bad_prefix, zero_s, r_is_n, x_over_p):
+            s = b64encode(bad).decode()
+            self.assertFalse(PublicKey.verify_message(self.address, s, self.message))
 
     def test_sign_message_warns_by_default(self):
         set_security_warnings(True)
