@@ -60,7 +60,6 @@ from bitcoinutils.utils import (
     h_to_b,
     b_to_i,
     i_to_b,
-    i_to_b32,
     tweak_taproot_pubkey,
     tweak_taproot_privkey,
 )
@@ -399,12 +398,16 @@ class PrivateKey:
 
         # if high R re-sign until we get a low R value
         # if high R then its size will be 33 bytes to include the sign
+        #
+        # Like Bitcoin Core (CKey::Sign) the extra entropy is 32 bytes holding
+        # the attempt counter as a 4-byte little-endian number followed by
+        # zeros, so that the resulting signatures are identical to Core's
         attempt = 1
         length_r = signature[3]
         while length_r == 33:
             signature = self.key.sign_digest_deterministic(
                 tx_digest,
-                extra_entropy=i_to_b32(attempt),
+                extra_entropy=attempt.to_bytes(4, byteorder="little") + bytes(28),
                 sigencode=sigencode_der,
                 hashfunc=hashlib.sha256,
             )
