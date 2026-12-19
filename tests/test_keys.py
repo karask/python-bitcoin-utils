@@ -345,9 +345,9 @@ class TestSignAndVerify(unittest.TestCase):
 
     def test_sign_input_short_low_s_keeps_sign_byte(self):
         # for this digest (order - S) is 31 bytes long and its first byte is
-        # 0xcb. Without a zero byte in front DER reads it as negative.
+        # 0xcf. Without a zero byte in front DER reads it as negative.
         set_security_warnings(False)
-        digest = hashlib.sha256((181).to_bytes(4, "big")).digest()
+        digest = hashlib.sha256((491).to_bytes(4, "big")).digest()
         signature = h_to_b(self.priv._sign_input(digest))
         der = signature[:-1]
         length_r = der[3]
@@ -364,7 +364,7 @@ class TestSignAndVerify(unittest.TestCase):
 
     def test_sign_input_is_strict_der_for_many_digests(self):
         # covers both edge cases of the low S flip: a short S (digest 191)
-        # and a short S with the high bit set (digest 181)
+        # and a short S with the high bit set (digest 491)
         set_security_warnings(False)
         half_order = Secp256k1Params._order // 2
         for i in range(2500):
@@ -378,6 +378,31 @@ class TestSignAndVerify(unittest.TestCase):
                 self.pub.key.verify_digest(der, digest, sigdecode=sigdecode_der),
                 f"digest {i}",
             )
+
+    def test_sign_input_low_r_matches_bitcoin_core(self):
+        # A signature with a high R is made again with extra entropy until R
+        # is low. Bitcoin Core (CKey::Sign) passes the attempt counter as a
+        # 4-byte little-endian number padded with zeros to 32 bytes. The
+        # expected signatures were made with libsecp256k1 that way; these
+        # digests need 0, 1, 2 and 3 more attempts.
+        set_security_warnings(False)
+        expected = {
+            2: "304402201d82647481c0531d4059fcafa006c0ee47cb1ce132cb5850f20b6a45"
+            "a6ae7399022048f29ec69584089d1423b6fbb93baeba8fd900b8f7d533b542f9"
+            "8a7e53d15580",
+            5: "304402201ea1244316e3a607eee641a49361bcf5779329ae8dec07bede2ca728"
+            "1191b5fd022032ed92b4a6c57adb7ae5958909cdb8bf49aecd5a1fc2aff39e3b"
+            "5f64ad01c6fd",
+            6: "3044022046289dcd3ebbce5bd24fde37227b581fbab5a83d7aeebc86db9b4795"
+            "b719a058022039de801e88c61610783819d5501714aa14e053ba5159be1080a5"
+            "5393da33c0cb",
+            10: "30440220507ff1bef9ddaf76501ca27452ddc3a0ecff5b88e23065f25dd50d4e"
+            "10cb0afe02207e69fe83626714a811d70033d203dfb5aa7850f0ff0125c4c271"
+            "cefd373aaab4",
+        }
+        for i, der in expected.items():
+            digest = hashlib.sha256(i.to_bytes(4, "big")).digest()
+            self.assertEqual(self.priv._sign_input(digest), der + "01", f"digest {i}")
 
     @staticmethod
     def _is_strict_der(sig: bytes) -> bool:
