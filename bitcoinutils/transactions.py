@@ -582,7 +582,7 @@ class Transaction:
         self.version = version
 
     @staticmethod
-    def from_raw(rawtxhex: Union[str, bytes]):
+    def from_raw(rawtxhex: Union[str, bytes], allow_witness: bool = True):
         """
         Imports a Transaction from hexadecimal data.
 
@@ -590,6 +590,10 @@ class Transaction:
         ----------
         rawtxhex : string (hex)
             The hexadecimal raw string of the Transaction.
+        allow_witness : bool
+            Whether the data may use the segwit serialization. With False the
+            bytes 0x00 0x01 after the version are read as zero inputs and one
+            output, as in a PSBT's unsigned transaction (BIP-174).
         """
         if isinstance(rawtxhex, str):
             rawtx = h_to_b(rawtxhex)
@@ -604,7 +608,7 @@ class Transaction:
 
         # Detect and handle SegWit
         has_segwit = False
-        if rawtx[cursor : cursor + 2] == b"\x00\x01":
+        if allow_witness and rawtx[cursor : cursor + 2] == b"\x00\x01":
             has_segwit = True
             cursor += 2  # Skipping past the marker and flag bytes
 

@@ -105,6 +105,43 @@ class TestPSBTSerialization(unittest.TestCase):
         with self.assertRaises(ValueError):
             PSBT.from_bytes(b"invalid_data")
 
+    def test_round_trip_no_inputs_one_output(self):
+        # the unsigned tx is serialized as version, 0x00 (no inputs), 0x01 (one
+        # output), which must not be read as a segwit marker and flag
+        psbt = PSBT(Transaction([], [self.txout]))
+        raw = psbt.to_bytes()
+        psbt2 = PSBT.from_bytes(raw)
+        self.assertEqual(len(psbt2.tx.inputs), 0)
+        self.assertEqual(len(psbt2.tx.outputs), 1)
+        self.assertEqual(psbt2.tx.outputs[0].amount, to_satoshis(0.1))
+        self.assertEqual(psbt2.to_bytes(), raw)
+
+    def test_bitcoin_core_psbt_no_inputs_one_output(self):
+        # a valid PSBT from Bitcoin Core's test/functional/data/rpc_psbt.json
+        b64 = (
+            "cHNidP8BACoCAAAAAAFAQg8AAAAAABepFG6Rty1Vk+fUOR4v9E6R6YXDFkHwhwAAAAAAAA=="
+        )
+        psbt = PSBT.from_base64(b64)
+        self.assertEqual(len(psbt.tx.inputs), 0)
+        self.assertEqual(len(psbt.tx.outputs), 1)
+        self.assertEqual(psbt.tx.outputs[0].amount, 1000000)
+        self.assertEqual(
+            psbt.tx.outputs[0].script_pubkey.to_hex(),
+            "a9146e91b72d5593e7d4391e2ff44e91e985c31641f087",
+        )
+        self.assertEqual(psbt.to_base64(), b64)
+
+    def test_from_raw_without_witness(self):
+        raw = (
+            "02000000000140420f000000000017a9146e91b72d5593e7d4391e2ff44e91e985c316"
+            "41f08700000000"
+        )
+        tx = Transaction.from_raw(raw, allow_witness=False)
+        self.assertFalse(tx.has_segwit)
+        self.assertEqual(len(tx.inputs), 0)
+        self.assertEqual(len(tx.outputs), 1)
+        self.assertEqual(tx.to_hex(), raw)
+
 
 class TestPSBTSignP2PKH(unittest.TestCase):
     """Full lifecycle: create -> update -> sign -> finalize -> extract for P2PKH."""

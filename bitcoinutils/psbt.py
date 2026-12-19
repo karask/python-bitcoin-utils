@@ -356,12 +356,16 @@ class PSBT:
                     raise ValueError(
                         "Invalid global unsigned tx key: must be single byte"
                     )
-                # Detect witness serialization: version(4) + marker(0x00) + flag(0x01)
-                if len(value_data) >= 6 and value_data[4:6] == b"\x00\x01":
-                    raise ValueError(
-                        "PSBT unsigned tx must not use witness serialization"
-                    )
-                unsigned_tx = Transaction.from_raw(value_data)
+                # The unsigned tx never uses the witness serialization, so
+                # 0x00 0x01 after the version means zero inputs and one output
+                try:
+                    unsigned_tx = Transaction.from_raw(value_data, allow_witness=False)
+                except (ValueError, IndexError, struct.error) as e:
+                    if value_data[4:6] == b"\x00\x01":
+                        raise ValueError(
+                            "PSBT unsigned tx must not use witness serialization"
+                        ) from e
+                    raise
                 unsigned_tx.has_segwit = False
                 unsigned_tx.witnesses = []
             else:
