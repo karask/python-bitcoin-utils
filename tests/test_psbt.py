@@ -450,6 +450,19 @@ class TestPSBTSignP2WSH(unittest.TestCase):
         final_tx = combined.extract_transaction()
         self.assertTrue(final_tx.has_segwit)
 
+    def test_p2wsh_witness_script_does_not_match(self):
+        # the same multisig with the keys in the other order has another hash
+        other_script = Script(
+            ["OP_2", self.pk2.to_hex(), self.pk1.to_hex(), "OP_2", "OP_CHECKMULTISIG"]
+        )
+        tx = Transaction([self.txin], [self.txout], has_segwit=True)
+        psbt = PSBT(tx)
+        witness_utxo = TxOutput(self.txin_amount, self.p2wsh_script)
+        psbt.update_input(0, witness_utxo=witness_utxo, witness_script=other_script)
+        with self.assertRaises(ValueError):
+            psbt.sign_input(0, self.sk1)
+        self.assertEqual(psbt.inputs[0].partial_sigs, {})
+
 
 class TestPSBTCombiner(unittest.TestCase):
     """Test combining PSBTs from different signers."""
