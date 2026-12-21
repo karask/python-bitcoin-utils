@@ -126,6 +126,22 @@ def _parse_multisig(script: Script):
     return (m, n, pubkeys)
 
 
+def _check_non_witness_utxo(
+    prev_tx: Transaction, txin: TxInput, input_index: int
+) -> None:
+    """Check that a non-witness UTXO is the transaction the input spends."""
+    if h_to_b(prev_tx.get_txid()) != h_to_b(txin.txid):
+        raise ValueError(
+            f"Non-witness UTXO of input {input_index} does not match the "
+            "input's outpoint hash"
+        )
+    if txin.txout_index >= len(prev_tx.outputs):
+        raise ValueError(
+            f"Input {input_index} spends output {txin.txout_index}, which does "
+            "not exist in its non-witness UTXO"
+        )
+
+
 def _read_compact_size_from_stream(stream: BytesIO) -> int:
     """Read a compact size integer from a BytesIO stream."""
     first = stream.read(1)
@@ -404,6 +420,10 @@ class PSBT:
                 seen_keys.add(key_data)
                 key_type = key_data[0]
                 cls._parse_input_kv(psi, key_type, key_data, value_data)
+            if psi.non_witness_utxo is not None:
+                _check_non_witness_utxo(
+                    psi.non_witness_utxo, unsigned_tx.inputs[inp_idx], inp_idx
+                )
             psbt.inputs.append(psi)
 
         # --- Output maps ---
@@ -660,6 +680,12 @@ class PSBT:
     def _get_script_pubkey(self, input_index: int) -> Optional[Script]:
         """Get the scriptPubKey for the given input from UTXO data."""
         psi = self.inputs[input_index]
+        # BIP-174: before signing, check that the non-witness UTXO is the
+        # transaction the input spends, as its outputs can't be trusted otherwise
+        if psi.non_witness_utxo is not None:
+            _check_non_witness_utxo(
+                psi.non_witness_utxo, self.tx.inputs[input_index], input_index
+            )
         if psi.witness_utxo is not None:
             return psi.witness_utxo.script_pubkey
         if psi.non_witness_utxo is not None:
