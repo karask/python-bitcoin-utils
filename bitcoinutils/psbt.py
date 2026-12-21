@@ -574,7 +574,8 @@ class PSBT:
         private_key : PrivateKey
             The private key to sign with.
         sighash : int
-            Sighash type (default SIGHASH_ALL).
+            Sighash type (default SIGHASH_ALL). If the input has a
+            PSBT_IN_SIGHASH_TYPE, it must be the same.
 
         Returns
         -------
@@ -591,6 +592,14 @@ class PSBT:
             raise ValueError(
                 f"Cannot determine scriptPubKey for input {input_index}. "
                 "Provide non_witness_utxo or witness_utxo."
+            )
+
+        # BIP-174: signatures for this input must use the sighash type in the
+        # PSBT, so never sign with another one (as Bitcoin Core does)
+        if psi.sighash_type is not None and psi.sighash_type != sighash:
+            raise ValueError(
+                f"Sighash type {sighash:#x} does not match the sighash type "
+                f"{psi.sighash_type:#x} stored in the PSBT for input {input_index}"
             )
 
         sig_hex = None
@@ -743,6 +752,16 @@ class PSBT:
         # Already finalized?
         if psi.final_scriptsig is not None or psi.final_scriptwitness is not None:
             return
+
+        # BIP-174: don't finalize with a signature that doesn't use the
+        # sighash type stored in the PSBT
+        if psi.sighash_type is not None:
+            for sig in psi.partial_sigs.values():
+                if not sig or sig[-1] != psi.sighash_type:
+                    raise ValueError(
+                        f"A signature of input {input_index} does not use the "
+                        f"sighash type {psi.sighash_type:#x} stored in the PSBT"
+                    )
 
         script_pubkey = self._get_script_pubkey(input_index)
         if script_pubkey is None:
