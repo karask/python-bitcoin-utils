@@ -641,6 +641,12 @@ class PSBT:
                 raise ValueError(
                     f"P2SH input {input_index} requires redeem_script"
                 )
+            # BIP-174: the scriptPubKey must be for the redeemScript
+            if redeem.to_p2sh_script_pub_key().to_bytes() != script_pubkey.to_bytes():
+                raise ValueError(
+                    f"redeem_script of input {input_index} does not match "
+                    "its scriptPubKey"
+                )
             if _is_p2wpkh(redeem):
                 # P2SH-P2WPKH
                 amount = self._get_witness_amount(input_index)
@@ -654,6 +660,12 @@ class PSBT:
                 if ws is None:
                     raise ValueError(
                         f"P2SH-P2WSH input {input_index} requires witness_script"
+                    )
+                # BIP-174: the redeemScript must be for the witnessScript
+                if ws.to_p2wsh_script_pub_key().to_bytes() != redeem.to_bytes():
+                    raise ValueError(
+                        f"witness_script of input {input_index} does not match "
+                        "its redeem_script"
                     )
                 amount = self._get_witness_amount(input_index)
                 sig_hex = private_key.sign_segwit_input(
@@ -670,6 +682,12 @@ class PSBT:
             if ws is None:
                 raise ValueError(
                     f"P2WSH input {input_index} requires witness_script"
+                )
+            # BIP-174: the scriptPubKey must be for the witnessScript
+            if ws.to_p2wsh_script_pub_key().to_bytes() != script_pubkey.to_bytes():
+                raise ValueError(
+                    f"witness_script of input {input_index} does not match "
+                    "its scriptPubKey"
                 )
             amount = self._get_witness_amount(input_index)
             sig_hex = private_key.sign_segwit_input(
