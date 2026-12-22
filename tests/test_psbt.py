@@ -13,7 +13,7 @@ import unittest
 
 from bitcoinutils.setup import setup
 from bitcoinutils.keys import PrivateKey
-from bitcoinutils.constants import SIGHASH_ALL
+from bitcoinutils.constants import SIGHASH_ALL, SIGHASH_SINGLE, SIGHASH_ANYONECANPAY
 from bitcoinutils.transactions import TxInput, TxOutput, Transaction, TxWitnessInput
 from bitcoinutils.script import Script
 from bitcoinutils.utils import to_satoshis, h_to_b, b_to_h
@@ -449,6 +449,69 @@ class TestPSBTSignP2WSH(unittest.TestCase):
         # Extract
         final_tx = combined.extract_transaction()
         self.assertTrue(final_tx.has_segwit)
+
+
+class TestPSBTSighashType(unittest.TestCase):
+    """The signer must use the sighash type stored in the PSBT (BIP-174)."""
+
+    def setUp(self):
+        setup("testnet")
+        self.sk = PrivateKey.from_wif(
+            "cTALNpTpRbbxTCJ2A5Vq88UxT44w1PE2cYqiB3n4hRvzyCev1Wwo"
+        )
+        pubkey = self.sk.get_public_key()
+        self.pubkey_bytes = h_to_b(pubkey.to_hex())
+        script_pubkey = pubkey.get_segwit_address().to_script_pub_key()
+        tx = Transaction(
+            [
+                TxInput(
+                    "b3ca1c4cc778380d1e5376a5517445104e46e97176e40741508a3b07a6483ad3",
+                    0,
+                )
+            ],
+            [TxOutput(to_satoshis(0.0098), script_pubkey)],
+            has_segwit=True,
+        )
+        psbt = PSBT(tx)
+        psbt.update_input(
+            0,
+            witness_utxo=TxOutput(to_satoshis(0.0099), script_pubkey),
+            sighash_type=SIGHASH_SINGLE,
+        )
+        self.b64 = psbt.to_base64()
+
+    def test_sign_with_other_sighash_type_fails(self):
+        psbt = PSBT.from_base64(self.b64)
+        with self.assertRaises(ValueError):
+            psbt.sign_input(0, self.sk)
+        with self.assertRaises(ValueError):
+            psbt.sign_input(0, self.sk, SIGHASH_SINGLE | SIGHASH_ANYONECANPAY)
+        self.assertEqual(psbt.inputs[0].partial_sigs, {})
+
+    def test_sign_with_stored_sighash_type(self):
+        psbt = PSBT.from_base64(self.b64)
+        self.assertTrue(psbt.sign_input(0, self.sk, SIGHASH_SINGLE))
+        sig = psbt.inputs[0].partial_sigs[self.pubkey_bytes]
+        self.assertEqual(sig[-1], SIGHASH_SINGLE)
+
+    def test_finalize_with_other_sighash_type_fails(self):
+        # a SIGHASH_ALL signature from a copy of the PSBT without the sighash
+        # type, combined into the PSBT that asks for SIGHASH_SINGLE
+        psbt = PSBT.from_base64(self.b64)
+        other = PSBT.from_base64(self.b64)
+        other.inputs[0].sighash_type = None
+        other.sign_input(0, self.sk)
+        combined = psbt.combine(other)
+        self.assertEqual(combined.inputs[0].sighash_type, SIGHASH_SINGLE)
+        with self.assertRaises(ValueError):
+            combined.finalize_input(0)
+        self.assertIsNone(combined.inputs[0].final_scriptwitness)
+
+    def test_finalize_with_stored_sighash_type(self):
+        psbt = PSBT.from_base64(self.b64)
+        psbt.sign_input(0, self.sk, SIGHASH_SINGLE)
+        psbt.finalize_input(0)
+        self.assertEqual(psbt.inputs[0].final_scriptwitness[0][-1], SIGHASH_SINGLE)
 
 
 class TestPSBTCombiner(unittest.TestCase):
