@@ -151,8 +151,19 @@ class TestPSBTSignP2PKH(unittest.TestCase):
         self.sk = PrivateKey("cRvyLwCPLU88jsyj94L7iJjQX5C2f8koG4G2gevN4BeSGcEvfKe9")
         self.from_addr = self.sk.get_public_key().get_address()
 
+        # Build the previous transaction for non-witness UTXO
+        prev_txout = TxOutput(
+            to_satoshis(0.4),
+            self.from_addr.to_script_pub_key(),
+        )
+        self.prev_tx = Transaction(
+            [TxInput("01" * 32, 0)],
+            [prev_txout],
+        )
+
+        # The input spends output 0 of the previous transaction
         self.txin = TxInput(
-            "fb48f4e23bf6ddf606714141ac78c3e921c8c0bebeb7c8abb2c799e9ff96ce6c",
+            self.prev_tx.get_txid(),
             0,
             sequence=b"\xff\xff\xff\xff",
         )
@@ -179,16 +190,6 @@ class TestPSBTSignP2PKH(unittest.TestCase):
                     "OP_CHECKSIG",
                 ]
             ),
-        )
-
-        # Build the previous transaction for non-witness UTXO
-        prev_txout = TxOutput(
-            to_satoshis(0.4),
-            self.from_addr.to_script_pub_key(),
-        )
-        self.prev_tx = Transaction(
-            [TxInput("01" * 32, 0)],
-            [prev_txout],
         )
 
     def test_p2pkh_full_lifecycle(self):
@@ -230,7 +231,7 @@ class TestPSBTSignP2PKH(unittest.TestCase):
         tx2 = Transaction(
             [
                 TxInput(
-                    "fb48f4e23bf6ddf606714141ac78c3e921c8c0bebeb7c8abb2c799e9ff96ce6c",
+                    self.prev_tx.get_txid(),
                     0,
                     sequence=b"\xff\xff\xff\xff",
                 )
@@ -245,6 +246,73 @@ class TestPSBTSignP2PKH(unittest.TestCase):
         psbt_hex = final_tx.serialize()
 
         self.assertEqual(psbt_hex, direct_hex)
+
+
+class TestPSBTNonWitnessUTXO(unittest.TestCase):
+    """A non-witness UTXO must be the transaction that the input spends."""
+
+    # Invalid PSBTs from Bitcoin Core's test/functional/data/rpc_psbt.json:
+    # the first valid PSBT of BIP-174 with one byte of the input's prevout
+    # changed, in the txid for the first one and in the output index for the
+    # second one
+    OTHER_TXID = (
+        "cHNidP8BAHUCAAAAAQCBcTce3/KF6Tet7qSze3gADAVmy7OtZGQXE8pCFxv2AAAAAAD+"
+        "////AtPf9QUAAAAAGXapFNDFmQPFusKGh2DpD9UhpGZap2UgiKwA4fUFAAAAABepFDVF"
+        "5uM7gyxHBQ8k0+65PJwDlIvHh7MuEwAAAQD9pQEBAAAAAAECiaPHHqtNIOA3G7ukzGmP"
+        "opXJRjr6Ljl/hTPMti+VZ+UBAAAAFxYAFL4Y0VKpsBIDna89p95PUzSe7LmF/////4b4"
+        "qkOnHf8USIk6UwpyN+9rRgi7st0tAXHmOuxqSJC0AQAAABcWABT+Pp7xp0XpdNkCxDVZ"
+        "Q6vLNL1TU/////8CAMLrCwAAAAAZdqkUhc/xCX/Z4Ai7NK9wnGIZeziXikiIrHL++E4s"
+        "AAAAF6kUM5cluiHv1irHU6m80GfWx6ajnQWHAkcwRAIgJxK+IuAnDzlPVoMR3Hyppolw"
+        "uAJf3TskAinwf4pfOiQCIAGLONfc0xTnNMkna9b7QPZzMlvEuqFEyADS8vAtsnZcASED"
+        "0uFWdJQbrUqZY3LLh+GFbTZSYG2YVi/jnF6efkE/IQUCSDBFAiEA0SuFLYXc2WHS9fSr"
+        "ZgZU327tzHlMDDPOXMMJ/7X85Y0CIGczio4OFyXBl/saiK9Z9R5E5CVbIBZ8hoQDHAXR"
+        "8lkqASECI7cr7vCWXRC+B3jv7NYfysb3mk6haTkzgHNEZPhPKrMAAAAAAAAA"
+    )
+    NO_SUCH_OUTPUT = (
+        "cHNidP8BAHUCAAAAASaBcTce3/KF6Tet7qSze3gADAVmy7OtZGQXE8pCFxv2AAAAAgD+"
+        "////AtPf9QUAAAAAGXapFNDFmQPFusKGh2DpD9UhpGZap2UgiKwA4fUFAAAAABepFDVF"
+        "5uM7gyxHBQ8k0+65PJwDlIvHh7MuEwAAAQD9pQEBAAAAAAECiaPHHqtNIOA3G7ukzGmP"
+        "opXJRjr6Ljl/hTPMti+VZ+UBAAAAFxYAFL4Y0VKpsBIDna89p95PUzSe7LmF/////4b4"
+        "qkOnHf8USIk6UwpyN+9rRgi7st0tAXHmOuxqSJC0AQAAABcWABT+Pp7xp0XpdNkCxDVZ"
+        "Q6vLNL1TU/////8CAMLrCwAAAAAZdqkUhc/xCX/Z4Ai7NK9wnGIZeziXikiIrHL++E4s"
+        "AAAAF6kUM5cluiHv1irHU6m80GfWx6ajnQWHAkcwRAIgJxK+IuAnDzlPVoMR3Hyppolw"
+        "uAJf3TskAinwf4pfOiQCIAGLONfc0xTnNMkna9b7QPZzMlvEuqFEyADS8vAtsnZcASED"
+        "0uFWdJQbrUqZY3LLh+GFbTZSYG2YVi/jnF6efkE/IQUCSDBFAiEA0SuFLYXc2WHS9fSr"
+        "ZgZU327tzHlMDDPOXMMJ/7X85Y0CIGczio4OFyXBl/saiK9Z9R5E5CVbIBZ8hoQDHAXR"
+        "8lkqASECI7cr7vCWXRC+B3jv7NYfysb3mk6haTkzgHNEZPhPKrMAAAAAAAAA"
+    )
+
+    def setUp(self):
+        setup("testnet")
+        self.sk = PrivateKey("cRvyLwCPLU88jsyj94L7iJjQX5C2f8koG4G2gevN4BeSGcEvfKe9")
+        script_pubkey = self.sk.get_public_key().get_address().to_script_pub_key()
+        self.prev_tx = Transaction(
+            [TxInput("01" * 32, 0)], [TxOutput(to_satoshis(0.4), script_pubkey)]
+        )
+        self.txout = TxOutput(to_satoshis(0.39), script_pubkey)
+
+    def test_parse_non_witness_utxo_with_other_txid(self):
+        with self.assertRaises(ValueError):
+            PSBT.from_base64(self.OTHER_TXID)
+
+    def test_parse_non_witness_utxo_without_spent_output(self):
+        with self.assertRaises(ValueError):
+            PSBT.from_base64(self.NO_SUCH_OUTPUT)
+
+    def test_sign_non_witness_utxo_with_other_txid(self):
+        psbt = PSBT(Transaction([TxInput("fb" * 32, 0)], [self.txout]))
+        psbt.update_input(0, non_witness_utxo=self.prev_tx)
+        with self.assertRaises(ValueError):
+            psbt.sign_input(0, self.sk)
+        self.assertEqual(psbt.inputs[0].partial_sigs, {})
+
+    def test_sign_non_witness_utxo_without_spent_output(self):
+        txin = TxInput(self.prev_tx.get_txid(), 1)
+        psbt = PSBT(Transaction([txin], [self.txout]))
+        psbt.update_input(0, non_witness_utxo=self.prev_tx)
+        with self.assertRaises(ValueError):
+            psbt.sign_input(0, self.sk)
+        self.assertEqual(psbt.inputs[0].partial_sigs, {})
 
 
 class TestPSBTSignP2WPKH(unittest.TestCase):
