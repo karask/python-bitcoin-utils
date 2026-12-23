@@ -84,6 +84,12 @@ def _parse_xprivate_key(xprivate_key: str) -> tuple[bytes, bytes]:
     if version not in (_XPRV_VERSION, _TPRV_VERSION):
         raise ValueError("Unsupported extended private key version")
 
+    # like Bitcoin Core, a master key (depth 0) must have a zero parent
+    # fingerprint and a zero child number (BIP-32 test vector 5)
+    depth = payload[4]
+    if depth == 0 and (payload[5:9] != b"\x00" * 4 or payload[9:13] != b"\x00" * 4):
+        raise ValueError("Invalid extended private key: depth 0 must be a master key")
+
     key_data = payload[45:78]
     if key_data[0] != 0:
         raise ValueError("Invalid extended private key payload")

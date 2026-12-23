@@ -717,5 +717,55 @@ class TestHDWallet(unittest.TestCase):
         with self.assertRaises(ValueError):
             hdw.from_path("44'/1'/0'/0/3")
 
+    def test_bip32_test_vector_5_invalid_xprvs(self):
+        # the extended private keys of BIP-32 test vector 5, all invalid
+        invalid_xprvs = [
+            # prvkey version / pubkey mismatch
+            "xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFGTQQD3dC4H2"
+            "D5GBj7vWvSQaaBv5cxi9gafk7NF3pnBju6dwKvH",
+            # invalid prvkey prefix 04
+            "xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFGpWnsj83BHt"
+            "Ey5Zt8CcDr1UiRXuWCmTQLxEK9vbz5gPstX92JQ",
+            # invalid prvkey prefix 01
+            "xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFAzHGBP2UuGC"
+            "qWLTAPLcMtD9y5gkZ6Eq3Rjuahrv17fEQ3Qen6J",
+            # zero depth with non-zero parent fingerprint
+            "xprv9s2SPatNQ9Vc6GTbVMFPFo7jsaZySyzk7L8n2uqKXJen3KUmvQNTuLh3fhZMBoG3G4ZW"
+            "1N2kZuHEPY53qmbZzCHshoQnNf4GvELZfqTUrcv",
+            # zero depth with non-zero index
+            "xprv9s21ZrQH4r4TsiLvyLXqM9P7k1K3EYhA1kkD6xuquB5i39AU8KF42acDyL3qsDbU9NmZ"
+            "n6MsGSUYZEsuoePmjzsB3eFKSUEh3Gu1N3cqVUN",
+            # unknown extended key version
+            "DMwo58pR1QLEFihHiXPVykYB6fJmsTeHvyTp7hRThAtCX8CvYzgPcn8XnmdfHGMQzT7ayAmf"
+            "o4z3gY5KfbrZWZ6St24UVf2Qgo6oujFktLHdHY4",
+            "DMwo58pR1QLEFihHiXPVykYB6fJmsTeHvyTp7hRThAtCX8CvYzgPcn8XnmdfHPmHJiEDXkTi"
+            "JTVV9rHEBUem2mwVbbNfvT2MTcAqj3nesx8uBf9",
+            # private key 0 not in 1..n-1
+            "xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzF93Y5wvzdUay"
+            "hgkkFoicQZcP3y52uPPxFnfoLZB21Teqt1VvEHx",
+            # private key n not in 1..n-1
+            "xprv9s21ZrQH143K24Mfq5zL5MhWK9hUhhGbd45hLXo2Pq2oqzMMo63oStZzFAzHGBP2UuGC"
+            "qWLTAPLcMtD5SDKr24z3aiUvKr9bJpdrcLg1y3G",
+            # invalid checksum
+            "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJx"
+            "WUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHL",
+        ]
+        for xprv in invalid_xprvs:
+            with self.subTest(xprv=xprv):
+                with self.assertRaises(ValueError):
+                    HDWallet(xprivate_key=xprv, path="m")
+
+    def test_non_master_xprv_is_accepted(self):
+        # BIP-32 test vector 1, chain m/0H: depth 1 with a parent fingerprint
+        xprv = (
+            "xprv9uHRZZhk6KAJC1avXpDAp4MDc3sQKNxDiPvvkX8Br5ngLNv1TxvUxt4cV1rGL5hj6K"
+            "CesnDYUhd7oWgT11eZG7XnxHrnYeSvkzY7d2bhkJ7"
+        )
+        hdw = HDWallet(xprivate_key=xprv, path="m")
+        self.assertEqual(
+            hdw.get_private_key().to_bytes().hex(),
+            "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea",
+        )
+
 if __name__ == "__main__":
     unittest.main()
