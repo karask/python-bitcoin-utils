@@ -353,8 +353,6 @@ def _parse_argument(value: str) -> object:
         if cursor != len(value):
             raise DescriptorError(f"Unexpected nested descriptor text: {value}")
         return parsed
-    if value.isdigit():
-        return int(value)
     return value
 
 
@@ -387,9 +385,9 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
         return Descriptor(name, (raw_args[0],))
 
     if name in ("multi", "sortedmulti"):
-        if len(raw_args) < 2 or not isinstance(raw_args[0], int):
+        if len(raw_args) < 2 or not str(raw_args[0]).isdigit():
             raise DescriptorError(f"{name}() expects threshold and public keys")
-        threshold = raw_args[0]
+        threshold = int(str(raw_args[0]))
         key_args = raw_args[1:]
         if not 1 <= threshold <= len(key_args) <= 16:
             raise DescriptorError("Multisig threshold must satisfy 1 <= k <= n <= 16")

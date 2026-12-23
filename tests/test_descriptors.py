@@ -321,6 +321,18 @@ class TestDescriptors(unittest.TestCase):
         with self.assertRaises(DescriptorError):
             desc.to_address()
 
+    def test_raw_descriptor_with_only_digits(self):
+        # raw(51), i.e. OP_TRUE, is the descriptor of the MiniWallet in Bitcoin
+        # Core's functional tests (MiniWalletMode.RAW_OP_TRUE)
+        desc = parse_descriptor("raw(51)#8lvh9jxk", require_checksum=True)
+        self.assertEqual(desc.to_script_pub_key(), Script(["OP_1"]))
+        self.assertEqual(desc.to_string(with_checksum=True), "raw(51)#8lvh9jxk")
+
+        # leading zeros are part of the script
+        desc = parse_descriptor("raw(0051)")
+        self.assertEqual(desc.to_script_pub_key().to_hex(), "0051")
+        self.assertEqual(desc.to_string(), "raw(0051)")
+
     def test_invalid_nesting_rejected(self):
         invalid = [
             f"wsh(wpkh({PUB1}))",
