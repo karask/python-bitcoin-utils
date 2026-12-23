@@ -276,6 +276,18 @@ class TestCreateP2trWithSingleTapScript(unittest.TestCase):
         )
         self.assertEqual(tx.serialize(), self.signed_tx3)
 
+    def test_script_path_digest_uses_leaf_ver(self):
+        tx = Transaction([self.tx_in2], [self.tx_out2], has_segwit=True)
+        args = (0, self.all_utxos_scriptPubkeys2, self.all_amounts2)
+        kwargs = dict(ext_flag=1, script=self.tr_script_p2pk1)
+        default = tx.get_transaction_taproot_digest(*args, **kwargs)
+        self.assertEqual(
+            tx.get_transaction_taproot_digest(*args, leaf_ver=0xC0, **kwargs), default
+        )
+        self.assertNotEqual(
+            tx.get_transaction_taproot_digest(*args, leaf_ver=0xC2, **kwargs), default
+        )
+
 
 class TestCreateP2trWithTwoTapScripts(unittest.TestCase):
     def setUp(self):

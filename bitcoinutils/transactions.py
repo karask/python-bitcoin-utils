@@ -1100,9 +1100,6 @@ class Transaction:
         if ext_flag == 1:  # script spending path (Signature Message Extension BIP-342)
             # committing the tapleaf hash - makes it safe to reuse keys for separate
             # scripts in the same output
-            leaf_ver = (
-                LEAF_VERSION_TAPSCRIPT  # pass as a parameter if a new version comes
-            )
             tx_for_signing += tagged_hash(
                 bytes([leaf_ver]) + prepend_compact_size(script.to_bytes()), "TapLeaf"
             )
