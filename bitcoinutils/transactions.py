@@ -1009,11 +1009,22 @@ class Transaction:
         if script is None:
             script = Script([])
 
+        # BIP-341 only defines these hash types, any other one makes the
+        # signature invalid
+        if sighash not in (0x00, 0x01, 0x02, 0x03, 0x81, 0x82, 0x83):
+            raise ValueError(f"Invalid taproot sighash type: {sighash:#04x}")
+
         # acquiring the signature type
         # sign_all = sig_hash & 0x03 == SIGHASH_ALL
         sighash_none = sighash & 0x03 == SIGHASH_NONE
         sighash_single = sighash & 0x03 == SIGHASH_SINGLE
         anyone_can_pay = sighash & 0x80 == SIGHASH_ANYONECANPAY
+
+        # BIP-341 has no output to commit to in this case
+        if sighash_single and txin_index >= len(self.outputs):
+            raise ValueError(
+                "SIGHASH_SINGLE needs an output with the same index as the input"
+            )
 
         # add epoch
         tx_for_signing = bytes([0])

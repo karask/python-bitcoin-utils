@@ -277,6 +277,37 @@ class TestCreateP2trWithSingleTapScript(unittest.TestCase):
         self.assertEqual(tx.serialize(), self.signed_tx3)
 
 
+class TestTaprootDigestSighashChecks(unittest.TestCase):
+    def setUp(self):
+        setup("testnet")
+        priv = PrivateKey("cV3R88re3AZSBnWhBBNdiCKTfwpMKkYYjdiR13HQzsU7zoRNX7JL")
+        self.spk = Script(["OP_1", priv.get_public_key().to_taproot_hex()[0]])
+        txid = "3d4c9d73c4c65772e645ff26493590ae4913d9c37125b72398222a553b73fa66"
+        self.tx = Transaction(
+            [TxInput(txid, 0), TxInput(txid, 1)],
+            [TxOutput(1000, self.spk)],
+            has_segwit=True,
+        )
+        self.args = ([self.spk, self.spk], [5000, 5000])
+
+    def test_valid_sighash_types_are_accepted(self):
+        for sighash in (0x00, 0x01, 0x02, 0x03, 0x81, 0x82, 0x83):
+            with self.subTest(sighash=sighash):
+                self.tx.get_transaction_taproot_digest(0, *self.args, sighash=sighash)
+
+    def test_invalid_sighash_types_are_rejected(self):
+        for sighash in (0x04, 0x40, 0x80, 0x84, 0xFF):
+            with self.subTest(sighash=sighash):
+                with self.assertRaises(ValueError):
+                    self.tx.get_transaction_taproot_digest(
+                        0, *self.args, sighash=sighash
+                    )
+
+    def test_sighash_single_without_matching_output_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.tx.get_transaction_taproot_digest(1, *self.args, sighash=0x03)
+
+
 class TestCreateP2trWithTwoTapScripts(unittest.TestCase):
     def setUp(self):
         setup("testnet")
