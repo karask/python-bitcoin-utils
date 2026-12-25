@@ -640,7 +640,10 @@ class PublicKey:
                     (x_coord**3 + 7) % Secp256k1Params._p, Secp256k1Params._p, True
                 )
 
-                assert y_values is not None
+                # no square root means no point on the curve has this x
+                if not y_values:
+                    raise ValueError("Invalid public key, x is not on the curve")
+
                 # check SEC format's first byte to determine which of the 2 values to use
                 if first_byte_in_hex == "02" or taproot:
                     # y is the even value
