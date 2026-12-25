@@ -369,22 +369,25 @@ class Script:
     def _push_integer(self, integer: int) -> bytes:
         """Converts integer to bytes; as signed little-endian integer
 
-        Currently supports only positive integers
+        Uses the sign and magnitude encoding of Bitcoin Core's CScriptNum,
+        so -1 is 0x81 and -128 is 0x8080.
         """
 
-        if integer < 0:
-            raise ValueError("Integer is currently required to be positive.")
+        negative = integer < 0
+        magnitude = abs(integer)
 
-        # bytes required to represent the integer
-        number_of_bytes = (integer.bit_length() + 7) // 8
+        # bytes required to represent the magnitude
+        number_of_bytes = (magnitude.bit_length() + 7) // 8
 
         # convert to little-endian bytes
-        integer_bytes = integer.to_bytes(number_of_bytes, byteorder="little")
+        integer_bytes = magnitude.to_bytes(number_of_bytes, byteorder="little")
 
-        # if last bit is set then we need to add sign to signify positive
-        # integer
-        if integer & (1 << number_of_bytes * 8 - 1):
-            integer_bytes += b"\x00"
+        # the top bit of the last byte is the sign, if the magnitude already
+        # uses it add a byte for the sign, else set it for negative numbers
+        if magnitude & (1 << number_of_bytes * 8 - 1):
+            integer_bytes += b"\x80" if negative else b"\x00"
+        elif negative:
+            integer_bytes = integer_bytes[:-1] + bytes([integer_bytes[-1] | 0x80])
 
         return self._op_push_data(b_to_h(integer_bytes))
 
@@ -412,6 +415,8 @@ class Script:
             # if integer between 0 and 16 add the appropriate op code
             elif isinstance(token, int) and token >= 0 and token <= 16:
                 script_bytes += OP_CODES["OP_" + str(token)]
+            elif isinstance(token, int) and token == -1:
+                script_bytes += OP_CODES["OP_1NEGATE"]
             # it is data, so add accordingly
             else:
                 if isinstance(token, int):
