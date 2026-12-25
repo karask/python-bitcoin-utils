@@ -432,6 +432,10 @@ class Sequence:
             self.value < 1 or self.value > 0xFFFF
         ):
             raise ValueError("Sequence should be between 1 and 65535")
+        if self.seq_type == TYPE_ABSOLUTE_TIMELOCK and not (
+            0 <= self.value <= 0xFFFFFFFF
+        ):
+            raise ValueError("Locktime should be between 0 and 4294967295")
         self.is_type_block = is_type_block
 
     def for_input_sequence(self) -> Optional[str | bytes]:
@@ -487,10 +491,12 @@ class Locktime:
     Raises
     ------
     ValueError
-        if the value is not within range of 2 bytes.
+        if the value is not within range of 4 bytes.
     """
 
     def __init__(self, value: int) -> None:
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError("Locktime should be between 0 and 4294967295")
         self.value = value
 
     def for_transaction(self) -> bytes:
