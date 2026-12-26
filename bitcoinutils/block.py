@@ -213,13 +213,20 @@ class BlockHeader:
         if self.target_bits is None:
             return None
 
-        # Extract the exponent (first byte) and coefficient (last three bytes)
-        # from the target_bits.
+        # Decode like Bitcoin Core's arith_uint256::SetCompact: the first byte
+        # is the size in bytes, the low 23 bits the mantissa and bit 23 a sign
         exponent = self.target_bits >> 24
-        coefficient = self.target_bits & 0xFFFFFF
+        mantissa = self.target_bits & 0x007FFFFF
 
-        # Calculate the target by shifting the coefficient by (exponent - 3) * 8 bits to the left
-        target = coefficient << (8 * (exponent - 3))
+        if exponent <= 3:
+            target = mantissa >> (8 * (3 - exponent))
+        else:
+            target = mantissa << (8 * (exponent - 3))
+
+        if target != 0 and self.target_bits & 0x00800000:
+            raise ValueError("Invalid target bits: the target is negative")
+        if target >> 256:
+            raise ValueError("Invalid target bits: the target overflows 256 bits")
 
         # Convert the target to a hexadecimal string with a fixed length of 64 characters
         target_hex = f"{target:064x}"
