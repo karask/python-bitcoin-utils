@@ -1246,6 +1246,9 @@ class PSBT:
                 f"Sighash type {sighash:#x} does not match the sighash type "
                 f"{psi.sighash_type:#x} stored in the PSBT for input {input_index}"
             )
+        # The PSBT has one sighash type per input. With signatures of different
+        # types it couldn't be finalized, so don't add one that doesn't match.
+        self._check_sighash_types(input_index, sighash)
 
         # Unlike the segwit ones, legacy signatures don't commit to the amount of
         # the input. A wrong one in the witness UTXO would go unnoticed and the
@@ -1359,6 +1362,16 @@ class PSBT:
             self._update_tx_modifiable(sighash)
             return True
         return False
+
+    def _check_sighash_types(self, input_index: int, sighash: int) -> None:
+        """Check that all the signatures of an input use the given sighash type."""
+        for sig in self.inputs[input_index].partial_sigs.values():
+            # The sighash type is the last byte of a signature
+            if not sig or sig[-1] != sighash:
+                raise ValueError(
+                    f"A signature of input {input_index} does not use the "
+                    f"sighash type {sighash:#x}"
+                )
 
     def _update_tx_modifiable(self, sighash: int) -> None:
         """Update what can still be added, after signing with a sighash type.
@@ -1553,12 +1566,7 @@ class PSBT:
         # BIP-174: don't finalize with a signature that doesn't use the
         # sighash type stored in the PSBT
         if psi.sighash_type is not None:
-            for sig in psi.partial_sigs.values():
-                if not sig or sig[-1] != psi.sighash_type:
-                    raise ValueError(
-                        f"A signature of input {input_index} does not use the "
-                        f"sighash type {psi.sighash_type:#x} stored in the PSBT"
-                    )
+            self._check_sighash_types(input_index, psi.sighash_type)
 
         script_pubkey = self._get_script_pubkey(input_index)
         if script_pubkey is None:

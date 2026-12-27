@@ -663,6 +663,25 @@ class TestPSBTSighashType(unittest.TestCase):
                 psbt.sign_input(0, self.sk, sighash)
                 self.assertEqual(psbt.inputs[0].sighash_type, stored)
 
+    def test_sign_with_other_type_than_existing_signature_fails(self):
+        # an input has one sighash type, so with both signatures the PSBT
+        # couldn't be finalized
+        for first, second in (
+            (SIGHASH_ALL, SIGHASH_SINGLE),
+            (SIGHASH_SINGLE, SIGHASH_ALL),
+        ):
+            with self.subTest(first=first, second=second):
+                psbt = PSBT.from_base64(self.b64)
+                psbt.inputs[0].sighash_type = None
+                psbt.sign_input(0, self.sk, first)
+                psbt.inputs[0].sighash_type = None
+                before = psbt.to_bytes()
+                with self.assertRaisesRegex(ValueError, "does not use the sighash"):
+                    psbt.sign_input(0, self.sk, second)
+                self.assertEqual(psbt.to_bytes(), before)
+                # another signature of the same type is fine
+                self.assertTrue(psbt.sign_input(0, self.sk, first))
+
     def test_finalize_with_other_sighash_type_fails(self):
         # a SIGHASH_ALL signature from a copy of the PSBT without the sighash
         # type, combined into the PSBT that asks for SIGHASH_SINGLE
