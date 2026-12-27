@@ -276,6 +276,17 @@ class TestCreateP2trWithSingleTapScript(unittest.TestCase):
         )
         self.assertEqual(tx.serialize(), self.signed_tx3)
 
+    def test_tweak_is_only_the_default_for_the_key_path(self):
+        tx = Transaction([self.tx_in2], [self.tx_out2], has_segwit=True)
+        args = (tx, 0, self.all_utxos_scriptPubkeys2, self.all_amounts2)
+        script_path = dict(script_path=True, tapleaf_script=self.tr_script_p2pk1)
+        sign = self.privkey_tr_script1.sign_taproot_input
+        self.assertEqual(
+            sign(*args, **script_path), sign(*args, **script_path, tweak=False)
+        )
+        self.assertEqual(sign(*args), sign(*args, tweak=True))
+        self.assertNotEqual(sign(*args), sign(*args, tweak=False))
+
     def test_script_path_digest_uses_leaf_ver(self):
         tx = Transaction([self.tx_in2], [self.tx_out2], has_segwit=True)
         args = (0, self.all_utxos_scriptPubkeys2, self.all_amounts2)

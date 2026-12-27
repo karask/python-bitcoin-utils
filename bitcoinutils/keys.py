@@ -337,12 +337,15 @@ class PrivateKey:
         tapleaf_script: Script = Script([]),
         tapleaf_scripts: Optional[Union[Script, List[Script], List[List[Script]], bytes]] = None,
         sighash: int = TAPROOT_SIGHASH_ALL,
-        tweak: bool = True,
+        tweak: Optional[bool] = None,
     ) -> str:
         _warn_about_private_key_use()
+        # the output key is a tweaked key, but the keys in a tapleaf script are
+        # typically not - so unless specified only tweak for the key path
+        if tweak is None:
+            tweak = not script_path
+
         # get the digest from the transaction object and sign
-        # note that when signing a tapleaf we typically won't use tweaked
-        # keys - so tweak should be set to False
         if script_path:
             tx_digest = tx.get_transaction_taproot_digest(
                 txin_index,
