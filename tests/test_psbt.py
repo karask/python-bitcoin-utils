@@ -105,6 +105,15 @@ class TestPSBTSerialization(unittest.TestCase):
         with self.assertRaises(ValueError):
             PSBT.from_bytes(b"invalid_data")
 
+    def test_base64_characters(self):
+        b64 = PSBT(self.tx).to_base64()
+        # a line break is fine, e.g. from reading a file
+        psbt = PSBT.from_base64(b64[:20] + "\n" + b64[20:] + "\n")
+        self.assertEqual(psbt.to_base64(), b64)
+        # characters that are not base64 must not be ignored
+        with self.assertRaises(ValueError):
+            PSBT.from_base64(b64[:20] + "<" + b64[20:])
+
     def test_extra_data(self):
         raw = PSBT(self.tx).to_bytes()
         for extra in (b"\x00", raw):
@@ -347,6 +356,36 @@ class TestPSBTNonWitnessUTXO(unittest.TestCase):
         self.assertEqual(PSBT.from_bytes(psbt.to_bytes()).to_hex(), psbt.to_hex())
 
 
+class TestPSBTLegacyWitnessUTXO(unittest.TestCase):
+    """Legacy inputs need the whole previous transaction to be signed.
+
+    Their signatures don't commit to the amount, so a wrong one in the witness
+    UTXO would not be noticed.
+    """
+
+    def setUp(self):
+        setup("testnet")
+        self.sk = PrivateKey(secret_exponent=1)
+        self.pubkey = self.sk.get_public_key()
+
+    def test_only_witness_utxo(self):
+        p2pkh = self.pubkey.get_address().to_script_pub_key()
+        redeem_script = Script([self.pubkey.to_hex(), "OP_CHECKSIG"])
+        p2sh = redeem_script.to_p2sh_script_pub_key()
+        for script_pubkey, redeem in ((p2pkh, None), (p2sh, redeem_script)):
+            with self.subTest(script_pubkey=script_pubkey):
+                utxo = TxOutput(70000, script_pubkey)
+                prev_tx = Transaction([TxInput("aa" * 32, 0)], [utxo])
+                txin = TxInput(prev_tx.get_txid(), 0)
+                psbt = PSBT(Transaction([txin], [TxOutput(60000, p2pkh)]))
+                psbt.update_input(0, witness_utxo=utxo, redeem_script=redeem)
+                with self.assertRaisesRegex(ValueError, "requires non_witness_utxo"):
+                    psbt.sign_input(0, self.sk)
+                self.assertEqual(psbt.inputs[0].partial_sigs, {})
+                psbt.update_input(0, non_witness_utxo=prev_tx)
+                self.assertTrue(psbt.sign_input(0, self.sk))
+
+
 class TestPSBTSignP2WPKH(unittest.TestCase):
     """Full lifecycle for native segwit P2WPKH."""
 
@@ -384,6 +423,8 @@ class TestPSBTSignP2WPKH(unittest.TestCase):
         psbt.finalize_input(0)
         self.assertIsNotNone(psbt.inputs[0].final_scriptwitness)
         self.assertEqual(len(psbt.inputs[0].final_scriptwitness), 2)
+        # BIP-174: an empty scriptSig should remain unset
+        self.assertIsNone(psbt.inputs[0].final_scriptsig)
 
         final_tx = psbt.extract_transaction()
         self.assertTrue(final_tx.has_segwit)
@@ -545,6 +586,7 @@ class TestPSBTSignP2WSH(unittest.TestCase):
         self.assertIsNotNone(psi.final_scriptwitness)
         # witness: OP_0 (empty), sig1, sig2, witness_script
         self.assertEqual(len(psi.final_scriptwitness), 4)
+        self.assertIsNone(psi.final_scriptsig)
 
         # Extract
         final_tx = combined.extract_transaction()
@@ -606,6 +648,20 @@ class TestPSBTSighashType(unittest.TestCase):
         self.assertTrue(psbt.sign_input(0, self.sk, SIGHASH_SINGLE))
         sig = psbt.inputs[0].partial_sigs[self.pubkey_bytes]
         self.assertEqual(sig[-1], SIGHASH_SINGLE)
+
+    def test_sign_adds_the_sighash_type(self):
+        # Bitcoin Core only finalizes signatures with the sighash type of the
+        # PSBT, which is SIGHASH_ALL if there is none
+        for sighash, stored in (
+            (SIGHASH_ALL, None),
+            (SIGHASH_SINGLE, SIGHASH_SINGLE),
+            (SIGHASH_ALL | SIGHASH_ANYONECANPAY, SIGHASH_ALL | SIGHASH_ANYONECANPAY),
+        ):
+            with self.subTest(sighash=sighash):
+                psbt = PSBT.from_base64(self.b64)
+                psbt.inputs[0].sighash_type = None
+                psbt.sign_input(0, self.sk, sighash)
+                self.assertEqual(psbt.inputs[0].sighash_type, stored)
 
     def test_finalize_with_other_sighash_type_fails(self):
         # a SIGHASH_ALL signature from a copy of the PSBT without the sighash

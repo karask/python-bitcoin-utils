@@ -98,28 +98,29 @@ class TestCreateP2shTransaction(unittest.TestCase):
         self.assertEqual(tx.serialize(), self.spend_p2sh_result)
 
     def test_spend_p2sh_with_psbt(self):
-        psbt = PSBT(Transaction([self.txin_spend], [self.txout2]))
+        prev_tx = Transaction([self.txin], [self.txout])
+        txin = TxInput(prev_tx.get_txid(), 0)
+        psbt = PSBT(Transaction([txin], [self.txout2]))
         psbt.update_input(
-            0,
-            witness_utxo=self.txout,
-            redeem_script=self.p2pk_redeem_script,
+            0, non_witness_utxo=prev_tx, redeem_script=self.p2pk_redeem_script
         )
         psbt.sign_input(0, self.p2pk_sk)
         psbt.finalize()
         tx = psbt.extract_transaction()
-        self.assertEqual(tx.serialize(), self.spend_p2sh_result)
+        # the same as in test_spend_p2sh, where the transaction is signed directly
+        sig = self.p2pk_sk.sign_input(psbt.tx, 0, self.p2pk_redeem_script)
+        self.assertEqual(
+            tx.inputs[0].script_sig.script, [sig, self.p2pk_redeem_script.to_hex()]
+        )
 
     def test_spend_p2sh_uncompressed_with_psbt(self):
         pk = self.p2pk_sk.get_public_key().to_hex(compressed=False)
         redeem_script = Script([pk, "OP_CHECKSIG"])
-        psbt = PSBT(Transaction([self.txin_spend], [self.txout2]))
-        psbt.update_input(
-            0,
-            witness_utxo=TxOutput(
-                to_satoshis(0.09), redeem_script.to_p2sh_script_pub_key()
-            ),
-            redeem_script=redeem_script,
-        )
+        txout = TxOutput(to_satoshis(0.09), redeem_script.to_p2sh_script_pub_key())
+        prev_tx = Transaction([self.txin], [txout])
+        txin = TxInput(prev_tx.get_txid(), 0)
+        psbt = PSBT(Transaction([txin], [self.txout2]))
+        psbt.update_input(0, non_witness_utxo=prev_tx, redeem_script=redeem_script)
         psbt.sign_input(0, self.p2pk_sk)
         psbt.finalize()
         script_sig = psbt.extract_transaction().inputs[0].script_sig.script

@@ -554,7 +554,10 @@ class PSBT:
     @classmethod
     def from_base64(cls, b64_str: str) -> "PSBT":
         """Deserialize a PSBT from a base64 string."""
-        return cls.from_bytes(base64.b64decode(b64_str))
+        # Whitespace is fine, e.g. the new line at the end of a file. Any other
+        # character is an error, but Python would just ignore it by default.
+        b64_str = "".join(b64_str.split())
+        return cls.from_bytes(base64.b64decode(b64_str, validate=True))
 
     @classmethod
     def from_hex(cls, hex_str: str) -> "PSBT":
@@ -621,7 +624,8 @@ class PSBT:
             The private key to sign with.
         sighash : int
             Sighash type (default SIGHASH_ALL). If the input has a
-            PSBT_IN_SIGHASH_TYPE, it must be the same.
+            PSBT_IN_SIGHASH_TYPE, it must be the same. Otherwise, any type other
+            than SIGHASH_ALL is added to the input.
 
         Returns
         -------
@@ -653,6 +657,16 @@ class PSBT:
                 f"Sighash type {sighash:#x} does not match the sighash type "
                 f"{psi.sighash_type:#x} stored in the PSBT for input {input_index}"
             )
+
+        # Unlike the segwit ones, legacy signatures don't commit to the amount of
+        # the input. A wrong one in the witness UTXO would go unnoticed and the
+        # difference would become fees, so BIP-174 doesn't allow signing with it
+        if psi.non_witness_utxo is None:
+            if self._is_legacy(script_pubkey, psi.redeem_script):
+                raise ValueError(
+                    f"Input {input_index} does not use segwit, so it requires "
+                    "non_witness_utxo and not only witness_utxo"
+                )
 
         # The script that checks the signature
         script = script_pubkey
@@ -749,6 +763,10 @@ class PSBT:
 
         if sig_hex is not None:
             psi.partial_sigs[pubkey_bytes] = h_to_b(sig_hex)
+            # Finalizers, e.g. Bitcoin Core, expect SIGHASH_ALL signatures unless
+            # the PSBT has another sighash type
+            if sighash != SIGHASH_ALL:
+                psi.sighash_type = sighash
             return True
         return False
 
@@ -771,6 +789,17 @@ class PSBT:
             prev_tx = psi.non_witness_utxo
             return prev_tx.outputs[txin.txout_index].script_pubkey
         return None
+
+    @staticmethod
+    def _is_legacy(script_pubkey: Script, redeem_script: Optional[Script]) -> bool:
+        """Check if the input that spends the scriptPubKey doesn't use segwit."""
+        script = script_pubkey
+        if _is_p2sh(script_pubkey):
+            # Only the redeemScript can tell
+            if redeem_script is None:
+                return False
+            script = redeem_script
+        return not (_is_p2wpkh(script) or _is_p2wsh(script) or _is_p2tr(script))
 
     def _get_witness_amount(self, input_index: int) -> int:
         """Get the amount for segwit signing."""
@@ -905,7 +934,7 @@ class PSBT:
         if len(psi.partial_sigs) != 1:
             raise ValueError("P2WPKH finalization requires exactly one signature")
         pubkey, sig = next(iter(psi.partial_sigs.items()))
-        psi.final_scriptsig = Script([])
+        # BIP-174: an empty scriptSig should remain unset
         psi.final_scriptwitness = [sig, pubkey]
 
     @staticmethod
@@ -926,7 +955,7 @@ class PSBT:
             raise ValueError("P2WSH finalization currently only supports multisig")
         m, n, script_pubkeys = ms
         ordered_sigs = _order_sigs_for_multisig(psi.partial_sigs, script_pubkeys, m)
-        psi.final_scriptsig = Script([])
+        # BIP-174: an empty scriptSig should remain unset
         psi.final_scriptwitness = [b""] + ordered_sigs + [ws.to_bytes()]
 
     @staticmethod
