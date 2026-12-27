@@ -136,9 +136,15 @@ def _parse_multisig(script: Script):
 
 
 def _check_non_witness_utxo(
-    prev_tx: Transaction, txin: TxInput, input_index: int
+    prev_tx: Transaction,
+    witness_utxo: Optional[TxOutput],
+    txin: TxInput,
+    input_index: int,
 ) -> None:
-    """Check that a non-witness UTXO is the transaction the input spends."""
+    """Check that a non-witness UTXO is the transaction the input spends.
+
+    If the input also has a witness UTXO, it must be the output it spends.
+    """
     if h_to_b(prev_tx.get_txid()) != h_to_b(txin.txid):
         raise ValueError(
             f"Non-witness UTXO of input {input_index} does not match the "
@@ -148,6 +154,11 @@ def _check_non_witness_utxo(
         raise ValueError(
             f"Input {input_index} spends output {txin.txout_index}, which does "
             "not exist in its non-witness UTXO"
+        )
+    spent_output = prev_tx.outputs[txin.txout_index]
+    if witness_utxo is not None and witness_utxo.to_bytes() != spent_output.to_bytes():
+        raise ValueError(
+            f"Witness UTXO of input {input_index} does not match its non-witness UTXO"
         )
 
 
@@ -431,7 +442,10 @@ class PSBT:
                 cls._parse_input_kv(psi, key_type, key_data, value_data)
             if psi.non_witness_utxo is not None:
                 _check_non_witness_utxo(
-                    psi.non_witness_utxo, unsigned_tx.inputs[inp_idx], inp_idx
+                    psi.non_witness_utxo,
+                    psi.witness_utxo,
+                    unsigned_tx.inputs[inp_idx],
+                    inp_idx,
                 )
             psbt.inputs.append(psi)
 
@@ -452,6 +466,9 @@ class PSBT:
                 key_type = key_data[0]
                 cls._parse_output_kv(pso, key_type, key_data, value_data)
             psbt.outputs.append(pso)
+
+        if stream.read(1):
+            raise ValueError("Extra data after the PSBT")
 
         return psbt
 
@@ -742,7 +759,10 @@ class PSBT:
         # transaction the input spends, as its outputs can't be trusted otherwise
         if psi.non_witness_utxo is not None:
             _check_non_witness_utxo(
-                psi.non_witness_utxo, self.tx.inputs[input_index], input_index
+                psi.non_witness_utxo,
+                psi.witness_utxo,
+                self.tx.inputs[input_index],
+                input_index,
             )
         if psi.witness_utxo is not None:
             return psi.witness_utxo.script_pubkey

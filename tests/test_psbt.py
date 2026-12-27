@@ -105,6 +105,13 @@ class TestPSBTSerialization(unittest.TestCase):
         with self.assertRaises(ValueError):
             PSBT.from_bytes(b"invalid_data")
 
+    def test_extra_data(self):
+        raw = PSBT(self.tx).to_bytes()
+        for extra in (b"\x00", raw):
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(ValueError, "Extra data"):
+                    PSBT.from_bytes(raw + extra)
+
     def test_round_trip_no_inputs_one_output(self):
         # the unsigned tx is serialized as version, 0x00 (no inputs), 0x01 (one
         # output), which must not be read as a segwit marker and flag
@@ -313,6 +320,31 @@ class TestPSBTNonWitnessUTXO(unittest.TestCase):
         with self.assertRaises(ValueError):
             psbt.sign_input(0, self.sk)
         self.assertEqual(psbt.inputs[0].partial_sigs, {})
+
+    def test_witness_utxo_does_not_match(self):
+        script_pubkey = self.sk.get_public_key().get_segwit_address().to_script_pub_key()
+        prev_tx = Transaction(
+            [TxInput("01" * 32, 0)], [TxOutput(70000, script_pubkey)]
+        )
+        tx = Transaction([TxInput(prev_tx.get_txid(), 0)], [self.txout])
+        psbt = PSBT(tx)
+        for witness_utxo in (
+            TxOutput(10, script_pubkey),
+            TxOutput(70000, self.txout.script_pubkey),
+        ):
+            with self.subTest(witness_utxo=witness_utxo):
+                psbt.update_input(
+                    0, non_witness_utxo=prev_tx, witness_utxo=witness_utxo
+                )
+                with self.assertRaisesRegex(ValueError, "Witness UTXO of input 0"):
+                    psbt.sign_input(0, self.sk)
+                self.assertEqual(psbt.inputs[0].partial_sigs, {})
+                with self.assertRaisesRegex(ValueError, "Witness UTXO of input 0"):
+                    PSBT.from_bytes(psbt.to_bytes())
+
+        psbt.update_input(0, witness_utxo=TxOutput(70000, script_pubkey))
+        self.assertTrue(psbt.sign_input(0, self.sk))
+        self.assertEqual(PSBT.from_bytes(psbt.to_bytes()).to_hex(), psbt.to_hex())
 
 
 class TestPSBTSignP2WPKH(unittest.TestCase):
