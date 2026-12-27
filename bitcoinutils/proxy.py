@@ -296,10 +296,10 @@ class NodeProxy:
             }
         )
 
-    def _read_response(
+    def _read_body(
         self, conn: Union[http.client.HTTPConnection, http.client.HTTPSConnection]
-    ) -> Any:
-        """Read and parse the JSON-RPC response from *conn*."""
+    ) -> str:
+        """Read the body of the HTTP response from *conn*, which must be JSON."""
         http_response = conn.getresponse()
         if http_response is None:
             raise RPCException(
@@ -323,6 +323,13 @@ class NodeProxy:
                 }
             )
 
+        return response_data
+
+    def _read_response(
+        self, conn: Union[http.client.HTTPConnection, http.client.HTTPSConnection]
+    ) -> Any:
+        """Read and parse the JSON-RPC response from *conn*."""
+        response_data = self._read_body(conn)
         response = json.loads(response_data, parse_float=decimal.Decimal)
 
         if response.get("error") is not None:
@@ -358,7 +365,7 @@ class NodeProxy:
         Raises
         ------
         RPCException
-            If any individual call returns an error.
+            If any individual call returns an error, or the request fails.
         """
         batch_payload: List[Dict[str, Any]] = []
         for call in rpc_calls:
@@ -383,17 +390,25 @@ class NodeProxy:
             "Content-Type": "application/json",
         }
 
-        conn = self._get_connection()
-        conn.request("POST", "/", postdata, headers)
-
-        http_response = conn.getresponse()
-        if http_response is None:
+        # The node closes idle connections, so send the batch on a new one.  It is
+        # not retried, because part of it may already have run.
+        self._close_connection()
+        try:
+            conn = self._get_connection()
+            conn.request("POST", "/", postdata, headers)
+            responses = json.loads(self._read_body(conn), parse_float=decimal.Decimal)
+        except RPCException:
+            raise
+        except Exception as exc:
+            self._close_connection()
             raise RPCException(
-                {"code": -342, "message": "Missing HTTP response from server"}
-            )
-
-        response_data = http_response.read().decode("utf-8")
-        responses = json.loads(response_data, parse_float=decimal.Decimal)
+                {
+                    "code": -342,
+                    "message": (
+                        f"Batch request to {self._host}:{self._port} failed: {exc}"
+                    ),
+                }
+            ) from exc
 
         results: List[Any] = []
         for resp in responses:
