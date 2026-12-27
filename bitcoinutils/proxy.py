@@ -30,18 +30,6 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_BACKOFF_BASE = 0.5  # seconds — first retry waits 0.5s, then 1s, 2s …
 USER_AGENT = "python-bitcoin-utils"
 
-# Errors that indicate a broken / refused connection worth retrying.
-_RETRIABLE_EXCEPTIONS = (
-    ConnectionError,
-    ConnectionResetError,
-    ConnectionRefusedError,
-    BrokenPipeError,
-    http.client.RemoteDisconnected,
-    http.client.CannotSendRequest,
-    http.client.BadStatusLine,
-    OSError,
-)
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -137,8 +125,9 @@ class NodeProxy:
     use_https : bool, optional
         If *True* use HTTPS; otherwise plain HTTP (default *False*).
     max_retries : int, optional
-        Maximum number of retries on retriable connection errors (default 3).
-        Set to 0 to disable retries.
+        Maximum number of retries when the connection to the node cannot be
+        opened (default 3).  Set to 0 to disable retries.  A request that has
+        been sent is never retried, because the node may have run it.
     backoff_base : float, optional
         Base delay in seconds for exponential back-off between retries
         (default 0.5).  The *n*-th retry waits ``backoff_base * 2^(n-1)``.
@@ -214,6 +203,50 @@ class NodeProxy:
                 pass
             self._conn = None
 
+    def _open_connection(
+        self,
+    ) -> Union[http.client.HTTPConnection, http.client.HTTPSConnection]:
+        """Open a new HTTP(S) connection to the node.
+
+        Retries with exponential back-off, which is safe because nothing has
+        been sent to the node yet.
+        """
+        # The node closes idle connections, so don't reuse an older one
+        self._close_connection()
+
+        last_exc: Optional[Exception] = None
+        attempts = 1 + self._max_retries  # first attempt + retries
+
+        for attempt in range(attempts):
+            try:
+                conn = self._get_connection()
+                conn.connect()
+                return conn
+            except OSError as exc:
+                last_exc = exc
+                self._close_connection()
+                if attempt < attempts - 1:
+                    delay = self._backoff_base * (2**attempt)
+                    log.warning(
+                        "RPC connection error (%s), retrying in %.1fs (attempt %d/%d)…",
+                        exc,
+                        delay,
+                        attempt + 2,
+                        attempts,
+                    )
+                    time.sleep(delay)
+
+        # All retries exhausted.
+        raise RPCException(
+            {
+                "code": -342,
+                "message": (
+                    f"Failed to connect to {self._host}:{self._port} "
+                    f"after {attempts} attempts: {last_exc}"
+                ),
+            }
+        )
+
     # ------------------------------------------------------------------
     # JSON-RPC call mechanics
     # ------------------------------------------------------------------
@@ -225,8 +258,9 @@ class NodeProxy:
     def _call(self, method: str, params: List[Any]) -> Any:
         """Send a single JSON-RPC request to the node and return the result.
 
-        Implements automatic reconnection and optional retry with exponential
-        back-off on retriable connection errors.
+        Every call uses a new connection.  Only opening it is retried: once the
+        request is sent the node may have run it, even if no response arrives,
+        and sending e.g. ``sendtoaddress`` again would pay twice.
         """
         request_id = self._next_id()
 
@@ -254,47 +288,24 @@ class NodeProxy:
             "Content-Type": "application/json",
         }
 
-        last_exc: Optional[Exception] = None
-        attempts = 1 + self._max_retries  # first attempt + retries
-
-        for attempt in range(attempts):
-            try:
-                conn = self._get_connection()
-                conn.request("POST", "/", payload, headers)
-                return self._read_response(conn)
-            except _RETRIABLE_EXCEPTIONS as exc:
-                last_exc = exc
-                self._close_connection()
-                if attempt < attempts - 1:
-                    delay = self._backoff_base * (2**attempt)
-                    log.warning(
-                        "RPC connection error (%s), retrying in %.1fs (attempt %d/%d)…",
-                        exc,
-                        delay,
-                        attempt + 2,
-                        attempts,
-                    )
-                    time.sleep(delay)
-            except RPCException:
-                raise
-            except Exception as exc:
-                # Non-retriable errors surface immediately.
-                self._close_connection()
-                raise RPCException(
-                    {"code": -342, "message": f"Unexpected error: {exc}"}
-                ) from exc
-
-        # All retries exhausted.
-        self._close_connection()
-        raise RPCException(
-            {
-                "code": -342,
-                "message": (
-                    f"Failed to connect to {self._host}:{self._port} "
-                    f"after {attempts} attempts: {last_exc}"
-                ),
-            }
-        )
+        conn = self._open_connection()
+        try:
+            conn.request("POST", "/", payload, headers)
+            return self._read_response(conn)
+        except RPCException:
+            raise
+        except Exception as exc:
+            raise RPCException(
+                {
+                    "code": -342,
+                    "message": (
+                        f"No valid response to {method} ({exc}). The node may "
+                        "have run it, so check before calling it again"
+                    ),
+                }
+            ) from exc
+        finally:
+            self._close_connection()
 
     def _read_response(
         self, conn: Union[http.client.HTTPConnection, http.client.HTTPSConnection]

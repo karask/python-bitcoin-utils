@@ -168,6 +168,18 @@ class TestPublicKeys(unittest.TestCase):
         pub = PublicKey.from_hex(self.public_key_hex)
         self.assertEqual(pub.to_hex(compressed=False), self.public_key_hex)
 
+    def test_pubkey_uncompressed_with_invalid_prefix(self):
+        for prefix in ("02", "05"):
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(TypeError):
+                    PublicKey(prefix + self.public_key_hex[2:])
+
+    def test_pubkey_with_invalid_length(self):
+        for length in (0, 1, 31, 34, 64, 66):
+            with self.subTest(length=length):
+                with self.assertRaises(ValueError):
+                    PublicKey("0x" + (self.public_key_hex + "00")[: 2 * length])
+
     def test_get_uncompressed_address(self):
         pub = PublicKey(self.public_key_hex)
         self.assertEqual(pub.get_address(compressed=False).to_string(), self.address)
@@ -692,6 +704,42 @@ class TestHDWallet(unittest.TestCase):
         hdw.from_path("m/44'/1'/0'/0/3")
         address = hdw.get_private_key().get_public_key().get_address()
         self.assertEqual(address.to_string(), self.legacy_address_m_44_1h_0h_0_3)
+
+    def test_valid_mnemonics(self):
+        # 12, 18 and 24 words, from the test vectors of BIP-39
+        for mnemonic in (
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage "
+            "absurd amount doctor acoustic avoid letter always",
+            "zoo " * 23 + "vote",
+        ):
+            with self.subTest(mnemonic=mnemonic):
+                HDWallet.from_mnemonic(mnemonic)
+
+    def test_invalid_mnemonics(self):
+        words = self.mnemonic.split(" ")
+        cases = {
+            "unknown word": ["adict"] + words[1:],
+            "other word": ["add"] + words[1:],
+            "other order": words[1:] + words[:1],
+            "missing word": words[:-1],
+            "double space": words[:1] + [""] + words[1:],
+            "new line": words[:-1] + ["spatial\n"],
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    HDWallet.from_mnemonic(" ".join(case))
+
+    def test_mnemonic_in_other_language(self):
+        # Spanish mnemonic of 128 zero bits, address calculated with embit
+        mnemonic = "ábaco " * 11 + "abierto"
+        with self.assertRaises(ValueError):
+            HDWallet.from_mnemonic(mnemonic)
+        hdw = HDWallet.from_mnemonic(mnemonic, check_mnemonic=False)
+        hdw.from_path("m/44'/1'/0'/0/0")
+        address = hdw.get_private_key().get_public_key().get_address()
+        self.assertEqual(address.to_string(), "mqMJRGBQETppeaYKTK9aU9J9A6ZkZmhu5Y")
 
     def test_legacy_address_from_mnemonic_and_path(self):
         hdw = HDWallet(mnemonic=self.mnemonic, path="m/44'/1'/0'/0/3")

@@ -276,6 +276,17 @@ class TestCreateP2trWithSingleTapScript(unittest.TestCase):
         )
         self.assertEqual(tx.serialize(), self.signed_tx3)
 
+    def test_tweak_is_only_the_default_for_the_key_path(self):
+        tx = Transaction([self.tx_in2], [self.tx_out2], has_segwit=True)
+        args = (tx, 0, self.all_utxos_scriptPubkeys2, self.all_amounts2)
+        script_path = dict(script_path=True, tapleaf_script=self.tr_script_p2pk1)
+        sign = self.privkey_tr_script1.sign_taproot_input
+        self.assertEqual(
+            sign(*args, **script_path), sign(*args, **script_path, tweak=False)
+        )
+        self.assertEqual(sign(*args), sign(*args, tweak=True))
+        self.assertNotEqual(sign(*args), sign(*args, tweak=False))
+
     def test_script_path_digest_uses_leaf_ver(self):
         tx = Transaction([self.tx_in2], [self.tx_out2], has_segwit=True)
         args = (0, self.all_utxos_scriptPubkeys2, self.all_amounts2)
@@ -318,6 +329,36 @@ class TestTaprootDigestSighashChecks(unittest.TestCase):
     def test_sighash_single_without_matching_output_is_rejected(self):
         with self.assertRaises(ValueError):
             self.tx.get_transaction_taproot_digest(1, *self.args, sighash=0x03)
+
+    def test_script_pubkeys_and_amounts_of_all_inputs_are_needed(self):
+        spk, amount = self.spk, 5000
+        for script_pubkeys, amounts in (
+            ([spk], [amount, amount]),
+            ([spk, spk], [amount]),
+            ([spk] * 3, [amount] * 3),
+        ):
+            with self.subTest(scripts=len(script_pubkeys), amounts=len(amounts)):
+                with self.assertRaisesRegex(ValueError, "has 2 inputs"):
+                    self.tx.get_transaction_taproot_digest(0, script_pubkeys, amounts)
+        # SIGHASH_ANYONECANPAY doesn't commit to the other inputs
+        self.assertEqual(
+            self.tx.get_transaction_taproot_digest(0, [spk], [amount], sighash=0x81),
+            self.tx.get_transaction_taproot_digest(0, *self.args, sighash=0x81),
+        )
+
+
+class TestControlBlockIndex(unittest.TestCase):
+    def test_index_out_of_range_is_rejected(self):
+        setup("testnet")
+        pub = PrivateKey(secret_exponent=1).get_public_key()
+        a, b, c = Script(["OP_1"]), Script(["OP_2"]), Script(["OP_3"])
+        for scripts, count in ((a, 1), ([a], 1), ([a, b], 2), ([[a, b], c], 3)):
+            for index in range(count):
+                ControlBlock(pub, scripts, index)
+            for index in (-1, count):
+                with self.subTest(scripts=count, index=index):
+                    with self.assertRaises(IndexError):
+                        ControlBlock(pub, scripts, index)
 
 
 class TestCreateP2trWithTwoTapScripts(unittest.TestCase):

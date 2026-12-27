@@ -337,12 +337,15 @@ class PrivateKey:
         tapleaf_script: Script = Script([]),
         tapleaf_scripts: Optional[Union[Script, List[Script], List[List[Script]], bytes]] = None,
         sighash: int = TAPROOT_SIGHASH_ALL,
-        tweak: bool = True,
+        tweak: Optional[bool] = None,
     ) -> str:
         _warn_about_private_key_use()
+        # the output key is a tweaked key, but the keys in a tapleaf script are
+        # typically not - so unless specified only tweak for the key path
+        if tweak is None:
+            tweak = not script_path
+
         # get the digest from the transaction object and sign
-        # note that when signing a tapleaf we typically won't use tweaked
-        # keys - so tweak should be set to False
         if script_path:
             tx_digest = tx.get_transaction_taproot_digest(
                 txin_index,
@@ -600,6 +603,8 @@ class PublicKey:
             invalid.
             If neither hex_str nor (message, signature) are provided
         ValueError
+            If hex_str is not 32 (x-only), 33 (compressed) or 65 (uncompressed)
+            bytes
             If message is empty when attempting recovery
             If signature is not exactly 65 bytes
             If an invalid recovery ID is detected
@@ -614,6 +619,11 @@ class PublicKey:
             # expects key as hex string - SEC format
             first_byte_in_hex = hex_str[:2]  # 2 hex chars = 1 byte
             hex_bytes = h_to_b(hex_str)
+            if len(hex_bytes) not in (32, 33, 65):
+                raise ValueError(
+                    "A public key should be 32, 33 or 65 bytes, not "
+                    f"{len(hex_bytes)}"
+                )
 
             taproot = False
 
@@ -621,6 +631,8 @@ class PublicKey:
             if len(hex_bytes) > 33:
                 # uncompressed - SEC format: 0x04 + x + y coordinates (x,y are 32 byte
                 # numbers)
+                if first_byte_in_hex != "04":
+                    raise TypeError("Invalid SEC uncompressed format")
 
                 # remove first byte and instantiate ecdsa key
                 self.key = VerifyingKey.from_string(hex_bytes[1:], curve=SECP256k1)

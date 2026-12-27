@@ -168,6 +168,29 @@ class TestTransactionMutation(unittest.TestCase):
         self.assertEqual(len(tx_copy.inputs), 1)
         self.assertEqual(len(tx_copy.outputs), 1)
 
+    def test_copy_does_not_share_scripts_or_witnesses(self):
+        tx = Transaction(
+            [TxInput("aa" * 32, 0, Script(["deadbeef"]))],
+            [self.txout1],
+            has_segwit=True,
+            witnesses=[TxWitnessInput(["deadbeef"])],
+        )
+        raw = tx.to_hex()
+        tx_copy = Transaction.copy(tx)
+        self.assertEqual(tx_copy.to_hex(), raw)
+
+        tx_copy.inputs[0].script_sig.script.append("OP_1")
+        tx_copy.outputs[0].script_pubkey.script.append("OP_1")
+        tx_copy.witnesses[0].stack.append("beef")
+        self.assertEqual(tx.to_hex(), raw)
+
+    def test_copy_keeps_the_raw_bytes_of_scripts(self):
+        # OP_PUSHDATA1 for one byte, which this library would push without it
+        script = Script.from_raw("4c01ff")
+        tx = Transaction([TxInput("aa" * 32, 0, script)], [TxOutput(1, script)])
+        self.assertIn("034c01ff", tx.to_hex())
+        self.assertEqual(Transaction.copy(tx).to_hex(), tx.to_hex())
+
 
 if __name__ == "__main__":
     unittest.main()

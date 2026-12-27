@@ -82,7 +82,8 @@ DEFAULT_TX_SEQUENCE = b"\xfd\xff\xff\xff"
 
 ABSOLUTE_TIMELOCK_SEQUENCE = b"\xfe\xff\xff\xff"
 
-REPLACE_BY_FEE_SEQUENCE = b"\x01\x00\x00\x00"
+# signals replaceability (BIP-125) without a relative timelock (BIP-68)
+REPLACE_BY_FEE_SEQUENCE = b"\xfd\xff\xff\xff"
 
 
 # Constants related to transaction versions and scripts

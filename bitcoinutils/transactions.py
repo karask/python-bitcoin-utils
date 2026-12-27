@@ -200,7 +200,9 @@ class TxInput:
     def copy(cls, txin: "TxInput") -> "TxInput":
         """Deep copy of TxInput"""
 
-        return cls(txin.txid, txin.txout_index, txin.script_sig, txin.sequence)
+        return cls(
+            txin.txid, txin.txout_index, Script.copy(txin.script_sig), txin.sequence
+        )
 
 
 class TxWitnessInput:
@@ -239,7 +241,7 @@ class TxWitnessInput:
     def copy(cls, txwin: "TxWitnessInput") -> "TxWitnessInput":
         """Deep copy of TxWitnessInput"""
 
-        return cls(txwin.stack)
+        return cls(list(txwin.stack))
 
     def __str__(self) -> str:
         return str(
@@ -347,7 +349,7 @@ class TxOutput:
     def copy(cls, txout: "TxOutput") -> "TxOutput":
         """Deep copy of TxOutput"""
 
-        return cls(txout.amount, txout.script_pubkey)
+        return cls(txout.amount, Script.copy(txout.script_pubkey))
 
 
 def _hash256(data: bytes) -> bytes:
@@ -1047,6 +1049,14 @@ class Transaction:
 
         # Data about the transaction
         if not anyone_can_pay:
+            # the signature commits to the amount and script of every input
+            if not len(script_pubkeys) == len(amounts) == len(self.inputs):
+                raise ValueError(
+                    f"The transaction has {len(self.inputs)} inputs, but "
+                    f"{len(script_pubkeys)} script_pubkeys and {len(amounts)} "
+                    "amounts were given"
+                )
+
             # the SHA256 of the serialization of all input outpoints
             for txin in self.inputs:
                 hash_prevouts += h_to_b(txin.txid)[::-1] + struct.pack(
