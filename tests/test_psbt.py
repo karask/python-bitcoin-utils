@@ -595,6 +595,55 @@ class TestPSBTSighashType(unittest.TestCase):
         self.assertEqual(psbt.inputs[0].final_scriptwitness[0][-1], SIGHASH_SINGLE)
 
 
+class TestPSBTSignWithOtherKey(unittest.TestCase):
+    """A key that the script doesn't have can't sign the input."""
+
+    def setUp(self):
+        setup("testnet")
+        # the private keys 1, 2 and 3
+        self.sk = PrivateKey(secret_exponent=1)
+        self.sk2 = PrivateKey(secret_exponent=2)
+        self.other_sk = PrivateKey(secret_exponent=3)
+        pub = self.sk.get_public_key()
+        pub2 = self.sk2.get_public_key()
+        multisig = Script(
+            ["OP_2", pub.to_hex(), pub2.to_hex(), "OP_2", "OP_CHECKMULTISIG"]
+        )
+        p2pkh = pub.get_address().to_script_pub_key()
+        p2wpkh = pub.get_segwit_address().to_script_pub_key()
+        p2wsh = multisig.to_p2wsh_script_pub_key()
+        # scriptPubKey, redeem script and witness script
+        self.scripts = {
+            "p2pkh": (p2pkh, None, None),
+            "p2wpkh": (p2wpkh, None, None),
+            "p2sh": (multisig.to_p2sh_script_pub_key(), multisig, None),
+            "p2wsh": (p2wsh, None, multisig),
+            "p2sh-p2wpkh": (p2wpkh.to_p2sh_script_pub_key(), p2wpkh, None),
+            "p2sh-p2wsh": (p2wsh.to_p2sh_script_pub_key(), p2wsh, multisig),
+        }
+
+    def test_sign_with_other_key_fails(self):
+        for name, (script_pubkey, redeem, witness) in self.scripts.items():
+            with self.subTest(script=name):
+                prev_tx = Transaction(
+                    [TxInput("ab" * 32, 0)], [TxOutput(1000, script_pubkey)]
+                )
+                tx = Transaction(
+                    [TxInput(prev_tx.get_txid(), 0)], [TxOutput(900, script_pubkey)]
+                )
+                psbt = PSBT(tx)
+                psbt.update_input(
+                    0,
+                    non_witness_utxo=prev_tx,
+                    redeem_script=redeem,
+                    witness_script=witness,
+                )
+                with self.assertRaisesRegex(ValueError, "does not have the public key"):
+                    psbt.sign_input(0, self.other_sk)
+                self.assertEqual(psbt.inputs[0].partial_sigs, {})
+                self.assertTrue(psbt.sign_input(0, self.sk))
+
+
 class TestPSBTCombiner(unittest.TestCase):
     """Test combining PSBTs from different signers."""
 

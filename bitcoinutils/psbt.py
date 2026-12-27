@@ -14,12 +14,14 @@
 Implements PSBT version 0 per https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
 """
 
+import hashlib
 import struct
 from io import BytesIO
 from typing import Optional
 import base64
 
 from bitcoinutils.constants import SIGHASH_ALL
+from bitcoinutils.ripemd160 import ripemd160
 from bitcoinutils.script import (
     Script,
     is_p2pkh as _is_p2pkh,
@@ -98,6 +100,13 @@ def _validate_pubkey_length(pubkey: bytes, context: str) -> None:
             f"Invalid public key length {len(pubkey)} in {context}: "
             "expected 33 (compressed) or 65 (uncompressed)"
         )
+
+
+def _has_pubkey(script: Script, pubkey: bytes) -> bool:
+    """Check if the script contains the public key or its HASH160."""
+    pubkey_hash = ripemd160(hashlib.sha256(pubkey).digest())
+    script_bytes = script.to_bytes()
+    return pubkey in script_bytes or pubkey_hash in script_bytes
 
 
 # Map OP_n strings to integer n
@@ -601,6 +610,12 @@ class PSBT:
         -------
         bool
             True if a signature was produced.
+
+        Raises
+        ------
+        ValueError
+            If the input can't be signed, e.g. because its script doesn't have
+            the public key of private_key.
         """
         psi = self.inputs[input_index]
         pubkey_hex = private_key.get_public_key().to_hex(compressed=True)
@@ -622,6 +637,8 @@ class PSBT:
                 f"{psi.sighash_type:#x} stored in the PSBT for input {input_index}"
             )
 
+        # The script that checks the signature
+        script = script_pubkey
         sig_hex = None
 
         if _is_p2pkh(script_pubkey):
@@ -647,6 +664,7 @@ class PSBT:
                     f"redeem_script of input {input_index} does not match "
                     "its scriptPubKey"
                 )
+            script = redeem
             if _is_p2wpkh(redeem):
                 # P2SH-P2WPKH
                 amount = self._get_witness_amount(input_index)
@@ -667,6 +685,7 @@ class PSBT:
                         f"witness_script of input {input_index} does not match "
                         "its redeem_script"
                     )
+                script = ws
                 amount = self._get_witness_amount(input_index)
                 sig_hex = private_key.sign_segwit_input(
                     self.tx, input_index, ws, amount, sighash
@@ -689,6 +708,7 @@ class PSBT:
                     f"witness_script of input {input_index} does not match "
                     "its scriptPubKey"
                 )
+            script = ws
             amount = self._get_witness_amount(input_index)
             sig_hex = private_key.sign_segwit_input(
                 self.tx, input_index, ws, amount, sighash
@@ -697,6 +717,17 @@ class PSBT:
         else:
             raise ValueError(
                 f"Unsupported script type for input {input_index}"
+            )
+
+        # A signature can only be valid if its public key is in the script, where
+        # it can also be uncompressed
+        uncompressed = h_to_b(private_key.get_public_key().to_hex(compressed=False))
+        if not (
+            _has_pubkey(script, pubkey_bytes) or uncompressed in script.to_bytes()
+        ):
+            raise ValueError(
+                f"The script of input {input_index} does not have the public key "
+                f"{b_to_h(pubkey_bytes)}"
             )
 
         if sig_hex is not None:
