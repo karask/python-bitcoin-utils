@@ -1220,8 +1220,13 @@ class Transaction:
 
         return self.to_hex()
 
-    def to_psbt(self):
+    def to_psbt(self, version: int = 0):
         """Create a PSBT from this transaction.
+
+        Parameters
+        ----------
+        version : int
+            The version of the PSBT, 0 (default) or 2.
 
         Returns
         -------
@@ -1230,7 +1235,7 @@ class Transaction:
         """
         from bitcoinutils.psbt import PSBT
 
-        return PSBT(self)
+        return PSBT(self, version)
 
     @classmethod
     def from_psbt(cls, psbt_b64_or_hex: str) -> "Transaction":

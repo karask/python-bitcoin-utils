@@ -9,18 +9,32 @@
 # propagated, or distributed except according to the terms contained in the
 # LICENSE file.
 
-"""BIP-0174 Partially Signed Bitcoin Transaction (PSBT) support.
+"""Partially Signed Bitcoin Transaction (PSBT) support.
 
-Implements PSBT version 0 per https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
+Implements both versions of PSBT:
+
+- version 0, https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
+- version 2, https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki
+
+A version 0 PSBT has the complete unsigned transaction in its global map, so
+the inputs and outputs are fixed from the start. A version 2 PSBT has no
+transaction; its parts are in the maps of the inputs and outputs that they
+belong to, so that inputs and outputs can still be added. There is no version 1.
 """
 
 import hashlib
 import struct
 from io import BytesIO
-from typing import Optional
+from typing import Optional, Union
 import base64
 
-from bitcoinutils.constants import SIGHASH_ALL
+from bitcoinutils.constants import (
+    FINAL_TX_SEQUENCE,
+    SIGHASH_ALL,
+    SIGHASH_ANYONECANPAY,
+    SIGHASH_NONE,
+    SIGHASH_SINGLE,
+)
 from bitcoinutils.ripemd160 import ripemd160
 from bitcoinutils.script import (
     Script,
@@ -49,6 +63,12 @@ PSBT_MAGIC = b"psbt\xff"
 # Global types
 PSBT_GLOBAL_UNSIGNED_TX = 0x00
 PSBT_GLOBAL_XPUB = 0x01
+PSBT_GLOBAL_TX_VERSION = 0x02
+PSBT_GLOBAL_FALLBACK_LOCKTIME = 0x03
+PSBT_GLOBAL_INPUT_COUNT = 0x04
+PSBT_GLOBAL_OUTPUT_COUNT = 0x05
+PSBT_GLOBAL_TX_MODIFIABLE = 0x06
+PSBT_GLOBAL_VERSION = 0xFB
 
 # Per-input types
 PSBT_IN_NON_WITNESS_UTXO = 0x00
@@ -60,14 +80,39 @@ PSBT_IN_WITNESS_SCRIPT = 0x05
 PSBT_IN_BIP32_DERIVATION = 0x06
 PSBT_IN_FINAL_SCRIPTSIG = 0x07
 PSBT_IN_FINAL_SCRIPTWITNESS = 0x08
+PSBT_IN_PREVIOUS_TXID = 0x0E
+PSBT_IN_OUTPUT_INDEX = 0x0F
+PSBT_IN_SEQUENCE = 0x10
+PSBT_IN_REQUIRED_TIME_LOCKTIME = 0x11
+PSBT_IN_REQUIRED_HEIGHT_LOCKTIME = 0x12
 
 # Per-output types
 PSBT_OUT_REDEEM_SCRIPT = 0x00
 PSBT_OUT_WITNESS_SCRIPT = 0x01
 PSBT_OUT_BIP32_DERIVATION = 0x02
+PSBT_OUT_AMOUNT = 0x03
+PSBT_OUT_SCRIPT = 0x04
+
+# Flags of PSBT_GLOBAL_TX_MODIFIABLE
+PSBT_INPUTS_MODIFIABLE = 0x01  # inputs can be added
+PSBT_OUTPUTS_MODIFIABLE = 0x02  # outputs can be added
+PSBT_HAS_SIGHASH_SINGLE = 0x04  # an input is signed with SIGHASH_SINGLE
+
+# A transaction locktime below this is a block height, otherwise it is a time
+LOCKTIME_THRESHOLD = 500_000_000
 
 
 # Sets of known key types for validation
+_KNOWN_GLOBAL_SINGLE_BYTE_KEYS = {
+    PSBT_GLOBAL_UNSIGNED_TX,
+    PSBT_GLOBAL_TX_VERSION,
+    PSBT_GLOBAL_FALLBACK_LOCKTIME,
+    PSBT_GLOBAL_INPUT_COUNT,
+    PSBT_GLOBAL_OUTPUT_COUNT,
+    PSBT_GLOBAL_TX_MODIFIABLE,
+    PSBT_GLOBAL_VERSION,
+}
+
 _KNOWN_INPUT_SINGLE_BYTE_KEYS = {
     PSBT_IN_NON_WITNESS_UTXO,
     PSBT_IN_WITNESS_UTXO,
@@ -76,6 +121,11 @@ _KNOWN_INPUT_SINGLE_BYTE_KEYS = {
     PSBT_IN_WITNESS_SCRIPT,
     PSBT_IN_FINAL_SCRIPTSIG,
     PSBT_IN_FINAL_SCRIPTWITNESS,
+    PSBT_IN_PREVIOUS_TXID,
+    PSBT_IN_OUTPUT_INDEX,
+    PSBT_IN_SEQUENCE,
+    PSBT_IN_REQUIRED_TIME_LOCKTIME,
+    PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
 }
 
 _KNOWN_INPUT_PUBKEY_KEYS = {
@@ -86,10 +136,34 @@ _KNOWN_INPUT_PUBKEY_KEYS = {
 _KNOWN_OUTPUT_SINGLE_BYTE_KEYS = {
     PSBT_OUT_REDEEM_SCRIPT,
     PSBT_OUT_WITNESS_SCRIPT,
+    PSBT_OUT_AMOUNT,
+    PSBT_OUT_SCRIPT,
 }
 
 _KNOWN_OUTPUT_PUBKEY_KEYS = {
     PSBT_OUT_BIP32_DERIVATION,
+}
+
+# Key types that BIP-370 added; they are not allowed in version 0
+_V2_GLOBAL_KEYS = {
+    PSBT_GLOBAL_TX_VERSION,
+    PSBT_GLOBAL_FALLBACK_LOCKTIME,
+    PSBT_GLOBAL_INPUT_COUNT,
+    PSBT_GLOBAL_OUTPUT_COUNT,
+    PSBT_GLOBAL_TX_MODIFIABLE,
+}
+
+_V2_INPUT_KEYS = {
+    PSBT_IN_PREVIOUS_TXID,
+    PSBT_IN_OUTPUT_INDEX,
+    PSBT_IN_SEQUENCE,
+    PSBT_IN_REQUIRED_TIME_LOCKTIME,
+    PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
+}
+
+_V2_OUTPUT_KEYS = {
+    PSBT_OUT_AMOUNT,
+    PSBT_OUT_SCRIPT,
 }
 
 
@@ -162,6 +236,47 @@ def _check_non_witness_utxo(
         )
 
 
+def _check_required_locktimes(
+    time_locktime: Optional[int], height_locktime: Optional[int]
+) -> None:
+    """Check that the required locktimes of an input are of the right type.
+
+    A locktime is a time if it is at least LOCKTIME_THRESHOLD, otherwise it is a
+    block height.
+    """
+    if time_locktime is not None:
+        if not LOCKTIME_THRESHOLD <= time_locktime <= 0xFFFFFFFF:
+            raise ValueError(
+                f"Required time locktime {time_locktime} is not a time: it must "
+                f"be from {LOCKTIME_THRESHOLD} to {0xFFFFFFFF}"
+            )
+    if height_locktime is not None:
+        if not 0 < height_locktime < LOCKTIME_THRESHOLD:
+            raise ValueError(
+                f"Required height locktime {height_locktime} is not a block "
+                f"height: it must be above 0 and below {LOCKTIME_THRESHOLD}"
+            )
+
+
+def _unpack(value_format: str, value: bytes, context: str) -> int:
+    """Unpack an integer that must take up the whole value."""
+    if len(value) != struct.calcsize(value_format):
+        raise ValueError(
+            f"Invalid length {len(value)} of {context}: "
+            f"expected {struct.calcsize(value_format)}"
+        )
+    return struct.unpack(value_format, value)[0]
+
+
+def _unpack_compact_size(value: bytes, context: str) -> int:
+    """Unpack a compact size integer that must take up the whole value."""
+    stream = BytesIO(value)
+    number = _read_compact_size_from_stream(stream)
+    if stream.read(1):
+        raise ValueError(f"Extra data after the compact size integer of {context}")
+    return number
+
+
 def _read_compact_size_from_stream(stream: BytesIO) -> int:
     """Read a compact size integer from a BytesIO stream."""
     first = stream.read(1)
@@ -171,11 +286,11 @@ def _read_compact_size_from_stream(stream: BytesIO) -> int:
     if fb < 0xFD:
         return fb
     elif fb == 0xFD:
-        return struct.unpack("<H", stream.read(2))[0]
+        return _unpack("<H", stream.read(2), "a compact size")
     elif fb == 0xFE:
-        return struct.unpack("<I", stream.read(4))[0]
+        return _unpack("<I", stream.read(4), "a compact size")
     else:
-        return struct.unpack("<Q", stream.read(8))[0]
+        return _unpack("<Q", stream.read(8), "a compact size")
 
 
 def _read_kv_pair(stream: BytesIO):
@@ -213,7 +328,12 @@ def _write_kv_simple(key_type: int, value: bytes) -> bytes:
 # ---------------------------------------------------------------------------
 
 class PSBTInput:
-    """Data associated with a single PSBT input."""
+    """Data associated with a single PSBT input.
+
+    The fields from previous_txid to required_height_locktime are only for
+    version 2, where they describe the input itself. They stay None in version
+    0, which has the input in its unsigned transaction.
+    """
 
     def __init__(self):
         self.non_witness_utxo: Optional[Transaction] = None
@@ -225,16 +345,27 @@ class PSBTInput:
         self.bip32_derivs: dict[bytes, tuple[bytes, list[int]]] = {}
         self.final_scriptsig: Optional[Script] = None
         self.final_scriptwitness: Optional[list[bytes]] = None
+        self.previous_txid: Optional[str] = None  # as displayed, like TxInput
+        self.output_index: Optional[int] = None
+        self.sequence: Optional[int] = None  # None means final (0xffffffff)
+        self.required_time_locktime: Optional[int] = None
+        self.required_height_locktime: Optional[int] = None
         self.unknown: dict[bytes, bytes] = {}
 
 
 class PSBTOutput:
-    """Data associated with a single PSBT output."""
+    """Data associated with a single PSBT output.
+
+    The amount and the script (the scriptPubKey) are only for version 2. They
+    stay None in version 0, which has the output in its unsigned transaction.
+    """
 
     def __init__(self):
         self.redeem_script: Optional[Script] = None
         self.witness_script: Optional[Script] = None
         self.bip32_derivs: dict[bytes, tuple[bytes, list[int]]] = {}
+        self.amount: Optional[int] = None
+        self.script: Optional[Script] = None
         self.unknown: dict[bytes, bytes] = {}
 
 
@@ -243,31 +374,317 @@ class PSBTOutput:
 # ---------------------------------------------------------------------------
 
 class PSBT:
-    """BIP-174 Partially Signed Bitcoin Transaction (version 0).
+    """Partially Signed Bitcoin Transaction (BIP-174 and BIP-370).
 
     Attributes
     ----------
+    version : int
+        The version of the PSBT, 0 (BIP-174) or 2 (BIP-370).
     tx : Transaction
-        The unsigned transaction (no scriptSigs, no segwit flag).
+        The unsigned transaction (no scriptSigs, no segwit flag). A version 0
+        PSBT contains it. In version 2 it is built from the fields of the PSBT
+        every time, so change those fields and not the transaction.
     inputs : list[PSBTInput]
         Per-input metadata, partial signatures, etc.
     outputs : list[PSBTOutput]
         Per-output metadata.
     unknown_global : dict[bytes, bytes]
         Unknown global key-value pairs.
+    tx_version : int
+        The version of the transaction (only in version 2).
+    fallback_locktime : int
+        The locktime to use if no input requires one (only in version 2). None
+        means 0.
+    tx_modifiable : int
+        Flags for what can still change in the transaction (only in version 2):
+        PSBT_INPUTS_MODIFIABLE, PSBT_OUTPUTS_MODIFIABLE and
+        PSBT_HAS_SIGHASH_SINGLE. None means that nothing can be added.
     """
 
-    def __init__(self, tx: Transaction):
-        # Deep copy and strip scriptSigs / segwit data
-        self.tx = Transaction.copy(tx)
-        for inp in self.tx.inputs:
-            inp.script_sig = Script([])
-        self.tx.has_segwit = False
-        self.tx.witnesses = []
+    def __init__(self, tx: Transaction, version: int = 0):
+        """Create a PSBT for a transaction, with all its inputs and outputs.
 
-        self.inputs: list[PSBTInput] = [PSBTInput() for _ in self.tx.inputs]
-        self.outputs: list[PSBTOutput] = [PSBTOutput() for _ in self.tx.outputs]
+        Use create_v2 to start without them.
+
+        Parameters
+        ----------
+        tx : Transaction
+            The transaction to sign.
+        version : int
+            The version of the PSBT, 0 (default) or 2.
+        """
+        if version not in (0, 2):
+            raise ValueError(f"Unsupported PSBT version {version}: it must be 0 or 2")
+        self.version = version
+
+        # Deep copy and strip scriptSigs / segwit data
+        unsigned_tx = Transaction.copy(tx)
+        for inp in unsigned_tx.inputs:
+            inp.script_sig = Script([])
+        unsigned_tx.has_segwit = False
+        unsigned_tx.witnesses = []
+
+        self.inputs: list[PSBTInput] = [PSBTInput() for _ in unsigned_tx.inputs]
+        self.outputs: list[PSBTOutput] = [PSBTOutput() for _ in unsigned_tx.outputs]
         self.unknown_global: dict[bytes, bytes] = {}
+
+        self._tx: Optional[Transaction] = None
+        self.tx_version: Optional[int] = None
+        self.fallback_locktime: Optional[int] = None
+        self.tx_modifiable: Optional[int] = None
+
+        if version == 0:
+            self._tx = unsigned_tx
+            return
+
+        # Version 2 doesn't keep the transaction, so split it to its parts
+        self.tx_version = struct.unpack("<i", unsigned_tx.version)[0]
+        self.fallback_locktime = struct.unpack("<I", unsigned_tx.locktime)[0]
+        for psi, txin in zip(self.inputs, unsigned_tx.inputs):
+            psi.previous_txid = txin.txid
+            psi.output_index = txin.txout_index
+            psi.sequence = struct.unpack("<I", txin.sequence)[0]
+        for pso, txout in zip(self.outputs, unsigned_tx.outputs):
+            pso.amount = txout.amount
+            pso.script = txout.script_pubkey
+
+    # ------------------------------------------------------------------
+    # Unsigned transaction
+    # ------------------------------------------------------------------
+
+    @property
+    def tx(self) -> Transaction:
+        """The unsigned transaction.
+
+        Raises
+        ------
+        ValueError
+            If the inputs of a version 2 PSBT require locktimes that no single
+            transaction can have.
+        """
+        if self._tx is not None:
+            return self._tx
+        return Transaction(
+            inputs=[self._get_tx_input(i) for i in range(len(self.inputs))],
+            outputs=[TxOutput(pso.amount, pso.script) for pso in self.outputs],
+            locktime=struct.pack("<I", self.get_locktime()),
+            version=struct.pack("<i", self.tx_version),
+        )
+
+    def _get_tx_input(self, input_index: int) -> TxInput:
+        """Get the given input of the unsigned transaction."""
+        if self._tx is not None:
+            return self._tx.inputs[input_index]
+        psi = self.inputs[input_index]
+        sequence = FINAL_TX_SEQUENCE
+        if psi.sequence is not None:
+            sequence = struct.pack("<I", psi.sequence)
+        return TxInput(psi.previous_txid, psi.output_index, sequence=sequence)
+
+    def get_locktime(self) -> int:
+        """Get the locktime of the transaction.
+
+        A transaction has a single locktime, but in version 2 each input can
+        require its own, e.g. because its script has OP_CHECKLOCKTIMEVERIFY. A
+        locktime is either a block height or a time and an input can accept one
+        type or both. BIP-370 selects the locktime as follows:
+
+        - if no input requires one, it is the fallback locktime
+        - otherwise it has a type that all the inputs that require one accept,
+          and it is the maximum of their values, so that it is enough for all
+        - if both types are possible, it is a block height
+
+        Raises
+        ------
+        ValueError
+            If some inputs only accept a block height and others only a time.
+        """
+        if self._tx is not None:
+            return struct.unpack("<I", self._tx.locktime)[0]
+
+        heights = []
+        times = []
+        for psi in self.inputs:
+            height = psi.required_height_locktime
+            time = psi.required_time_locktime
+            # Inputs that don't require a locktime accept any
+            if height is not None or time is not None:
+                heights.append(height)
+                times.append(time)
+
+        if not heights:
+            return self.fallback_locktime or 0
+        # A None is an input that doesn't accept the type
+        if None not in heights:
+            return max(heights)
+        if None not in times:
+            return max(times)
+        raise ValueError(
+            "Cannot determine the locktime: some inputs require a block height "
+            "and others a time"
+        )
+
+    def get_unique_id(self) -> str:
+        """Get the id that all PSBTs for the same transaction share.
+
+        It is the txid of the unsigned transaction. The sequence numbers of a
+        version 2 PSBT can still change, so its id is with all of them set to 0.
+        """
+        tx = self.tx
+        if self.version == 2:
+            for txin in tx.inputs:
+                txin.sequence = struct.pack("<I", 0)
+        return tx.get_txid()
+
+    # ------------------------------------------------------------------
+    # Creator
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def create_v2(
+        cls,
+        tx_version: int = 2,
+        fallback_locktime: int = 0,
+        tx_modifiable: int = PSBT_INPUTS_MODIFIABLE | PSBT_OUTPUTS_MODIFIABLE,
+    ) -> "PSBT":
+        """Create a version 2 PSBT without inputs and outputs.
+
+        Add them with add_input and add_output.
+
+        Parameters
+        ----------
+        tx_version : int
+            The version of the transaction (default 2).
+        fallback_locktime : int
+            The locktime to use if no input requires one (default 0).
+        tx_modifiable : int
+            What can be added to the PSBT, PSBT_INPUTS_MODIFIABLE and/or
+            PSBT_OUTPUTS_MODIFIABLE (default both).
+        """
+        # BIP-370: others can add inputs that need version 2 (relative
+        # timelocks do), so don't start with less
+        if tx_version < 2:
+            raise ValueError(
+                f"Transaction version {tx_version} is not allowed: it must be at "
+                "least 2 for inputs and outputs to be added"
+            )
+        psbt = cls(Transaction(), version=2)
+        psbt.tx_version = tx_version
+        psbt.fallback_locktime = fallback_locktime
+        psbt.tx_modifiable = tx_modifiable
+        return psbt
+
+    # ------------------------------------------------------------------
+    # Constructor
+    # ------------------------------------------------------------------
+
+    def add_input(
+        self,
+        txin: TxInput,
+        required_time_locktime: Optional[int] = None,
+        required_height_locktime: Optional[int] = None,
+    ) -> int:
+        """Add an input to a version 2 PSBT.
+
+        Parameters
+        ----------
+        txin : TxInput
+            The input to add. Its scriptSig is ignored.
+        required_time_locktime : int
+            The time (Unix timestamp) that the transaction's locktime must have
+            reached for this input to be valid.
+        required_height_locktime : int
+            The block height that the transaction's locktime must have reached
+            for this input to be valid. Give both if the input accepts either.
+
+        Returns
+        -------
+        int
+            The index of the input, e.g. for update_input.
+
+        Raises
+        ------
+        ValueError
+            If inputs can't be added to this PSBT, or if this one can't be with
+            the existing ones.
+        """
+        self._check_modifiable(PSBT_INPUTS_MODIFIABLE, "inputs")
+        _check_required_locktimes(required_time_locktime, required_height_locktime)
+        for i, psi in enumerate(self.inputs):
+            if (h_to_b(psi.previous_txid), psi.output_index) == (
+                h_to_b(txin.txid),
+                txin.txout_index,
+            ):
+                raise ValueError(f"Input {i} already spends the same output")
+
+        new_psi = PSBTInput()
+        new_psi.previous_txid = txin.txid
+        new_psi.output_index = txin.txout_index
+        new_psi.sequence = struct.unpack("<I", txin.sequence)[0]
+        new_psi.required_time_locktime = required_time_locktime
+        new_psi.required_height_locktime = required_height_locktime
+
+        # The new input can require a locktime that the others don't accept. It
+        # can also change the locktime, and all signatures commit to that one.
+        old_locktime = self.get_locktime()
+        self.inputs.append(new_psi)
+        try:
+            new_locktime = self.get_locktime()
+            if new_locktime != old_locktime and self._has_signatures():
+                raise ValueError(
+                    f"The input changes the locktime from {old_locktime} to "
+                    f"{new_locktime}, but the PSBT already has signatures"
+                )
+        except ValueError:
+            self.inputs.pop()
+            raise
+
+        # An input signed with SIGHASH_SINGLE must keep the same index as its
+        # output. New inputs and outputs go to the end, so none of them moves.
+        return len(self.inputs) - 1
+
+    def add_output(self, txout: TxOutput) -> int:
+        """Add an output to a version 2 PSBT.
+
+        Parameters
+        ----------
+        txout : TxOutput
+            The output to add.
+
+        Returns
+        -------
+        int
+            The index of the output, e.g. for update_output.
+
+        Raises
+        ------
+        ValueError
+            If outputs can't be added to this PSBT.
+        """
+        self._check_modifiable(PSBT_OUTPUTS_MODIFIABLE, "outputs")
+        new_pso = PSBTOutput()
+        new_pso.amount = txout.amount
+        new_pso.script = Script.copy(txout.script_pubkey)
+        self.outputs.append(new_pso)
+        return len(self.outputs) - 1
+
+    def _check_modifiable(self, flag: int, what: str) -> None:
+        """Check that a flag of PSBT_GLOBAL_TX_MODIFIABLE allows an addition."""
+        if self.version == 0:
+            raise ValueError(
+                f"Cannot add {what} to a version 0 PSBT: its transaction is fixed"
+            )
+        if not (self.tx_modifiable or 0) & flag:
+            raise ValueError(f"The {what} of this PSBT are not modifiable")
+
+    def _has_signatures(self) -> bool:
+        """Check if any input has a signature, partial or final."""
+        return any(
+            psi.partial_sigs
+            or psi.final_scriptsig is not None
+            or psi.final_scriptwitness is not None
+            for psi in self.inputs
+        )
 
     # ------------------------------------------------------------------
     # Serialization
@@ -278,27 +695,53 @@ class PSBT:
         result = PSBT_MAGIC
 
         # --- Global map ---
-        # Unsigned transaction (non-segwit serialization)
-        tx_bytes = self.tx.to_bytes(False)
-        result += _write_kv_simple(PSBT_GLOBAL_UNSIGNED_TX, tx_bytes)
+        if self.version == 0:
+            # Unsigned transaction (non-segwit serialization)
+            tx_bytes = self.tx.to_bytes(False)
+            result += _write_kv_simple(PSBT_GLOBAL_UNSIGNED_TX, tx_bytes)
+        else:
+            result += self._serialize_global_v2()
         for k, v in self.unknown_global.items():
             result += encode_varint(len(k)) + k + encode_varint(len(v)) + v
         result += b"\x00"  # separator
 
         # --- Input maps ---
         for psi in self.inputs:
-            result += self._serialize_input(psi)
+            result += self._serialize_input(psi, self.version)
             result += b"\x00"  # separator
 
         # --- Output maps ---
         for pso in self.outputs:
-            result += self._serialize_output(pso)
+            result += self._serialize_output(pso, self.version)
             result += b"\x00"  # separator
 
         return result
 
+    def _serialize_global_v2(self) -> bytes:
+        data = _write_kv_simple(
+            PSBT_GLOBAL_TX_VERSION, struct.pack("<i", self.tx_version)
+        )
+        if self.fallback_locktime is not None:
+            data += _write_kv_simple(
+                PSBT_GLOBAL_FALLBACK_LOCKTIME, struct.pack("<I", self.fallback_locktime)
+            )
+        # There is no transaction to count the inputs and outputs from, so a
+        # parser needs these to know how many maps follow
+        data += _write_kv_simple(
+            PSBT_GLOBAL_INPUT_COUNT, encode_varint(len(self.inputs))
+        )
+        data += _write_kv_simple(
+            PSBT_GLOBAL_OUTPUT_COUNT, encode_varint(len(self.outputs))
+        )
+        if self.tx_modifiable is not None:
+            data += _write_kv_simple(
+                PSBT_GLOBAL_TX_MODIFIABLE, struct.pack("<B", self.tx_modifiable)
+            )
+        data += _write_kv_simple(PSBT_GLOBAL_VERSION, struct.pack("<I", self.version))
+        return data
+
     @staticmethod
-    def _serialize_input(psi: PSBTInput) -> bytes:
+    def _serialize_input(psi: PSBTInput, version: int) -> bytes:
         data = b""
         if psi.non_witness_utxo is not None:
             tx_bytes = psi.non_witness_utxo.to_bytes(psi.non_witness_utxo.has_segwit)
@@ -331,12 +774,35 @@ class PSBT:
             for item in psi.final_scriptwitness:
                 wit_data += encode_varint(len(item)) + item
             data += _write_kv_simple(PSBT_IN_FINAL_SCRIPTWITNESS, wit_data)
+        if version == 2:
+            # The txid is in the byte order of a serialized transaction, which is
+            # the reverse of how it is displayed
+            data += _write_kv_simple(
+                PSBT_IN_PREVIOUS_TXID, h_to_b(psi.previous_txid)[::-1]
+            )
+            data += _write_kv_simple(
+                PSBT_IN_OUTPUT_INDEX, struct.pack("<I", psi.output_index)
+            )
+            if psi.sequence is not None:
+                data += _write_kv_simple(
+                    PSBT_IN_SEQUENCE, struct.pack("<I", psi.sequence)
+                )
+            if psi.required_time_locktime is not None:
+                data += _write_kv_simple(
+                    PSBT_IN_REQUIRED_TIME_LOCKTIME,
+                    struct.pack("<I", psi.required_time_locktime),
+                )
+            if psi.required_height_locktime is not None:
+                data += _write_kv_simple(
+                    PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
+                    struct.pack("<I", psi.required_height_locktime),
+                )
         for k, v in psi.unknown.items():
             data += encode_varint(len(k)) + k + encode_varint(len(v)) + v
         return data
 
     @staticmethod
-    def _serialize_output(pso: PSBTOutput) -> bytes:
+    def _serialize_output(pso: PSBTOutput, version: int) -> bytes:
         data = b""
         if pso.redeem_script is not None:
             data += _write_kv_simple(PSBT_OUT_REDEEM_SCRIPT, pso.redeem_script.to_bytes())
@@ -349,6 +815,9 @@ class PSBT:
             for idx in path:
                 value += struct.pack("<I", idx)
             data += _write_kv(PSBT_OUT_BIP32_DERIVATION, pubkey, value)
+        if version == 2:
+            data += _write_kv_simple(PSBT_OUT_AMOUNT, struct.pack("<q", pso.amount))
+            data += _write_kv_simple(PSBT_OUT_SCRIPT, pso.script.to_bytes())
         for k, v in pso.unknown.items():
             data += encode_varint(len(k)) + k + encode_varint(len(v)) + v
         return data
@@ -373,59 +842,41 @@ class PSBT:
         stream = BytesIO(data[5:])
 
         # --- Global map ---
-        unsigned_tx = None
-        unknown_global: dict[bytes, bytes] = {}
-        seen_global_keys: set[bytes] = set()
+        # The version can be anywhere in the map and the rest depends on it, so
+        # read the whole map first
+        global_map: dict[bytes, bytes] = {}
 
         while True:
             kv = _read_kv_pair(stream)
             if kv is None:
                 break
             key_data, value_data = kv
-            if key_data in seen_global_keys:
+            if key_data in global_map:
                 raise ValueError("Duplicate key in global map")
-            seen_global_keys.add(key_data)
-
             key_type = key_data[0]
-            if key_type == PSBT_GLOBAL_UNSIGNED_TX:
-                if len(key_data) != 1:
-                    raise ValueError(
-                        "Invalid global unsigned tx key: must be single byte"
-                    )
-                # The unsigned tx never uses the witness serialization, so
-                # 0x00 0x01 after the version means zero inputs and one output
-                try:
-                    unsigned_tx = Transaction.from_raw(value_data, allow_witness=False)
-                except (ValueError, IndexError, struct.error) as e:
-                    if value_data[4:6] == b"\x00\x01":
-                        raise ValueError(
-                            "PSBT unsigned tx must not use witness serialization"
-                        ) from e
-                    raise
-                unsigned_tx.has_segwit = False
-                unsigned_tx.witnesses = []
-            else:
-                unknown_global[key_data] = value_data
-
-        if unsigned_tx is None:
-            raise ValueError("PSBT missing global unsigned transaction")
-
-        # Verify the unsigned tx has no scriptSigs
-        for inp in unsigned_tx.inputs:
-            if inp.script_sig.script:
+            if key_type in _KNOWN_GLOBAL_SINGLE_BYTE_KEYS and len(key_data) != 1:
                 raise ValueError(
-                    "PSBT global unsigned tx must have empty scriptSigs"
+                    f"Global key type 0x{key_type:02x} must be a single byte, "
+                    f"got {len(key_data)} bytes"
                 )
+            global_map[key_data] = value_data
 
-        # Build PSBT object (bypassing __init__ to avoid re-copying)
-        psbt = object.__new__(cls)
-        psbt.tx = unsigned_tx
-        psbt.unknown_global = unknown_global
-        psbt.inputs = []
-        psbt.outputs = []
+        psbt = cls(Transaction())
+        if bytes([PSBT_GLOBAL_VERSION]) in global_map:
+            psbt.version = _unpack(
+                "<I", global_map.pop(bytes([PSBT_GLOBAL_VERSION])), "the PSBT version"
+            )
+
+        if psbt.version == 0:
+            num_inputs, num_outputs = psbt._parse_global_v0(global_map)
+        elif psbt.version == 2:
+            num_inputs, num_outputs = psbt._parse_global_v2(global_map)
+        else:
+            raise ValueError(f"Unsupported PSBT version {psbt.version}")
+        psbt.unknown_global = global_map
 
         # --- Input maps ---
-        for inp_idx in range(len(unsigned_tx.inputs)):
+        for inp_idx in range(num_inputs):
             psi = PSBTInput()
             seen_keys: set[bytes] = set()
             while True:
@@ -439,18 +890,29 @@ class PSBT:
                     )
                 seen_keys.add(key_data)
                 key_type = key_data[0]
+                if psbt.version == 0 and key_type in _V2_INPUT_KEYS:
+                    raise ValueError(
+                        f"Input key type 0x{key_type:02x} is not allowed in a "
+                        "version 0 PSBT"
+                    )
                 cls._parse_input_kv(psi, key_type, key_data, value_data)
+            if psbt.version == 2:
+                if psi.previous_txid is None or psi.output_index is None:
+                    raise ValueError(
+                        f"Input {inp_idx} of a version 2 PSBT must have the txid "
+                        "and the index of the output it spends"
+                    )
+            psbt.inputs.append(psi)
             if psi.non_witness_utxo is not None:
                 _check_non_witness_utxo(
                     psi.non_witness_utxo,
                     psi.witness_utxo,
-                    unsigned_tx.inputs[inp_idx],
+                    psbt._get_tx_input(inp_idx),
                     inp_idx,
                 )
-            psbt.inputs.append(psi)
 
         # --- Output maps ---
-        for out_idx in range(len(unsigned_tx.outputs)):
+        for out_idx in range(num_outputs):
             pso = PSBTOutput()
             seen_keys = set()
             while True:
@@ -464,13 +926,98 @@ class PSBT:
                     )
                 seen_keys.add(key_data)
                 key_type = key_data[0]
+                if psbt.version == 0 and key_type in _V2_OUTPUT_KEYS:
+                    raise ValueError(
+                        f"Output key type 0x{key_type:02x} is not allowed in a "
+                        "version 0 PSBT"
+                    )
                 cls._parse_output_kv(pso, key_type, key_data, value_data)
+            if psbt.version == 2 and (pso.amount is None or pso.script is None):
+                raise ValueError(
+                    f"Output {out_idx} of a version 2 PSBT must have an amount "
+                    "and a script"
+                )
             psbt.outputs.append(pso)
 
         if stream.read(1):
             raise ValueError("Extra data after the PSBT")
 
         return psbt
+
+    def _parse_global_v0(self, global_map: dict[bytes, bytes]) -> tuple[int, int]:
+        """Parse the global fields of version 0 and remove them from the map.
+
+        Returns the number of inputs and outputs, which are the ones of the
+        unsigned transaction.
+        """
+        for key_type in _V2_GLOBAL_KEYS:
+            if bytes([key_type]) in global_map:
+                raise ValueError(
+                    f"Global key type 0x{key_type:02x} is not allowed in a "
+                    "version 0 PSBT"
+                )
+
+        tx_data = global_map.pop(bytes([PSBT_GLOBAL_UNSIGNED_TX]), None)
+        if tx_data is None:
+            raise ValueError("PSBT missing global unsigned transaction")
+
+        # The unsigned tx never uses the witness serialization, so
+        # 0x00 0x01 after the version means zero inputs and one output
+        try:
+            unsigned_tx = Transaction.from_raw(tx_data, allow_witness=False)
+        except (ValueError, IndexError, struct.error) as e:
+            if tx_data[4:6] == b"\x00\x01":
+                raise ValueError(
+                    "PSBT unsigned tx must not use witness serialization"
+                ) from e
+            raise
+        unsigned_tx.has_segwit = False
+        unsigned_tx.witnesses = []
+
+        # Verify the unsigned tx has no scriptSigs
+        for inp in unsigned_tx.inputs:
+            if inp.script_sig.script:
+                raise ValueError(
+                    "PSBT global unsigned tx must have empty scriptSigs"
+                )
+
+        self._tx = unsigned_tx
+        return len(unsigned_tx.inputs), len(unsigned_tx.outputs)
+
+    def _parse_global_v2(self, global_map: dict[bytes, bytes]) -> tuple[int, int]:
+        """Parse the global fields of version 2 and remove them from the map.
+
+        Returns the number of inputs and outputs.
+        """
+        if bytes([PSBT_GLOBAL_UNSIGNED_TX]) in global_map:
+            raise ValueError(
+                "A version 2 PSBT must not have a global unsigned transaction"
+            )
+        self._tx = None
+
+        tx_version = global_map.pop(bytes([PSBT_GLOBAL_TX_VERSION]), None)
+        if tx_version is None:
+            raise ValueError("Version 2 PSBT missing global transaction version")
+        self.tx_version = _unpack("<i", tx_version, "the transaction version")
+
+        locktime = global_map.pop(bytes([PSBT_GLOBAL_FALLBACK_LOCKTIME]), None)
+        if locktime is not None:
+            self.fallback_locktime = _unpack("<I", locktime, "the fallback locktime")
+
+        modifiable = global_map.pop(bytes([PSBT_GLOBAL_TX_MODIFIABLE]), None)
+        if modifiable is not None:
+            self.tx_modifiable = _unpack("<B", modifiable, "the modifiable flags")
+
+        num_inputs = global_map.pop(bytes([PSBT_GLOBAL_INPUT_COUNT]), None)
+        if num_inputs is None:
+            raise ValueError("Version 2 PSBT missing global input count")
+        num_outputs = global_map.pop(bytes([PSBT_GLOBAL_OUTPUT_COUNT]), None)
+        if num_outputs is None:
+            raise ValueError("Version 2 PSBT missing global output count")
+        return (
+            _unpack_compact_size(num_inputs, "the input count"),
+            _unpack_compact_size(num_outputs, "the output count"),
+        )
 
     @staticmethod
     def _parse_input_kv(
@@ -496,7 +1043,7 @@ class PSBT:
             pubkey = key_data[1:]  # strip key type byte
             psi.partial_sigs[pubkey] = value_data
         elif key_type == PSBT_IN_SIGHASH_TYPE and len(key_data) == 1:
-            psi.sighash_type = struct.unpack("<I", value_data)[0]
+            psi.sighash_type = _unpack("<I", value_data, "a sighash type")
         elif key_type == PSBT_IN_REDEEM_SCRIPT and len(key_data) == 1:
             psi.redeem_script = Script.from_raw(value_data)
         elif key_type == PSBT_IN_WITNESS_SCRIPT and len(key_data) == 1:
@@ -518,6 +1065,25 @@ class PSBT:
                 item_len = _read_compact_size_from_stream(wit_stream)
                 items.append(wit_stream.read(item_len))
             psi.final_scriptwitness = items
+        elif key_type == PSBT_IN_PREVIOUS_TXID:
+            if len(value_data) != 32:
+                raise ValueError(
+                    f"Invalid length {len(value_data)} of a previous txid: expected 32"
+                )
+            # Reverse it to the byte order that txids are displayed in
+            psi.previous_txid = b_to_h(value_data[::-1])
+        elif key_type == PSBT_IN_OUTPUT_INDEX:
+            psi.output_index = _unpack("<I", value_data, "an output index")
+        elif key_type == PSBT_IN_SEQUENCE:
+            psi.sequence = _unpack("<I", value_data, "a sequence")
+        elif key_type == PSBT_IN_REQUIRED_TIME_LOCKTIME:
+            locktime = _unpack("<I", value_data, "a required time locktime")
+            _check_required_locktimes(locktime, None)
+            psi.required_time_locktime = locktime
+        elif key_type == PSBT_IN_REQUIRED_HEIGHT_LOCKTIME:
+            locktime = _unpack("<I", value_data, "a required height locktime")
+            _check_required_locktimes(None, locktime)
+            psi.required_height_locktime = locktime
         else:
             psi.unknown[key_data] = value_data
 
@@ -548,13 +1114,20 @@ class PSBT:
             for i in range(4, len(value_data), 4):
                 path.append(struct.unpack("<I", value_data[i : i + 4])[0])
             pso.bip32_derivs[pubkey] = (fingerprint, path)
+        elif key_type == PSBT_OUT_AMOUNT:
+            pso.amount = _unpack("<q", value_data, "an output amount")
+        elif key_type == PSBT_OUT_SCRIPT:
+            pso.script = Script.from_raw(value_data)
         else:
             pso.unknown[key_data] = value_data
 
     @classmethod
     def from_base64(cls, b64_str: str) -> "PSBT":
         """Deserialize a PSBT from a base64 string."""
-        return cls.from_bytes(base64.b64decode(b64_str))
+        # Whitespace is fine, e.g. the new line at the end of a file. Any other
+        # character is an error, but Python would just ignore it by default.
+        b64_str = "".join(b64_str.split())
+        return cls.from_bytes(base64.b64decode(b64_str, validate=True))
 
     @classmethod
     def from_hex(cls, hex_str: str) -> "PSBT":
@@ -574,9 +1147,28 @@ class PSBT:
         witness_script: Optional[Script] = None,
         sighash_type: Optional[int] = None,
         bip32_derivs: Optional[dict[bytes, tuple[bytes, list[int]]]] = None,
+        sequence: Optional[Union[int, bytes]] = None,
     ):
-        """Add UTXO and script metadata for an input."""
+        """Add UTXO and script metadata for an input.
+
+        The sequence number of the input can only be set in version 2. It is an
+        integer or bytes as in TxInput, e.g. from Sequence.for_input_sequence.
+        """
         psi = self.inputs[index]
+        if sequence is not None:
+            if self.version == 0:
+                raise ValueError(
+                    "Cannot set a sequence in a version 0 PSBT: its transaction "
+                    "is fixed"
+                )
+            # Signatures commit to the sequence, so they would become invalid
+            if self._has_signatures():
+                raise ValueError(
+                    "Cannot set a sequence: the PSBT already has signatures"
+                )
+            if isinstance(sequence, bytes):
+                sequence = _unpack("<I", sequence, "a sequence")
+            psi.sequence = sequence
         if non_witness_utxo is not None:
             psi.non_witness_utxo = non_witness_utxo
         if witness_utxo is not None:
@@ -621,7 +1213,8 @@ class PSBT:
             The private key to sign with.
         sighash : int
             Sighash type (default SIGHASH_ALL). If the input has a
-            PSBT_IN_SIGHASH_TYPE, it must be the same.
+            PSBT_IN_SIGHASH_TYPE, it must be the same. Otherwise, any type other
+            than SIGHASH_ALL is added to the input.
 
         Returns
         -------
@@ -653,6 +1246,19 @@ class PSBT:
                 f"Sighash type {sighash:#x} does not match the sighash type "
                 f"{psi.sighash_type:#x} stored in the PSBT for input {input_index}"
             )
+        # The PSBT has one sighash type per input. With signatures of different
+        # types it couldn't be finalized, so don't add one that doesn't match.
+        self._check_sighash_types(input_index, sighash)
+
+        # Unlike the segwit ones, legacy signatures don't commit to the amount of
+        # the input. A wrong one in the witness UTXO would go unnoticed and the
+        # difference would become fees, so BIP-174 doesn't allow signing with it
+        if psi.non_witness_utxo is None:
+            if self._is_legacy(script_pubkey, psi.redeem_script):
+                raise ValueError(
+                    f"Input {input_index} does not use segwit, so it requires "
+                    "non_witness_utxo and not only witness_utxo"
+                )
 
         # The script that checks the signature
         script = script_pubkey
@@ -749,8 +1355,50 @@ class PSBT:
 
         if sig_hex is not None:
             psi.partial_sigs[pubkey_bytes] = h_to_b(sig_hex)
+            # Finalizers, e.g. Bitcoin Core, expect SIGHASH_ALL signatures unless
+            # the PSBT has another sighash type
+            if sighash != SIGHASH_ALL:
+                psi.sighash_type = sighash
+            self._update_tx_modifiable(sighash)
             return True
         return False
+
+    def _check_sighash_types(self, input_index: int, sighash: int) -> None:
+        """Check that all the signatures of an input use the given sighash type."""
+        for sig in self.inputs[input_index].partial_sigs.values():
+            # The sighash type is the last byte of a signature
+            if not sig or sig[-1] != sighash:
+                raise ValueError(
+                    f"A signature of input {input_index} does not use the "
+                    f"sighash type {sighash:#x}"
+                )
+
+    def _update_tx_modifiable(self, sighash: int) -> None:
+        """Update what can still be added, after signing with a sighash type.
+
+        A signature stays valid only while what it commits to doesn't change.
+        """
+        if self.version == 0:
+            return
+        flags = self.tx_modifiable or 0
+        # The five lowest bits are the part that selects the outputs
+        output_type = sighash & 0x1F
+
+        # Without ANYONECANPAY the signature commits to all the inputs
+        if not sighash & SIGHASH_ANYONECANPAY:
+            flags &= ~PSBT_INPUTS_MODIFIABLE
+        # Only with NONE it doesn't commit to any output
+        if output_type != SIGHASH_NONE:
+            flags &= ~PSBT_OUTPUTS_MODIFIABLE
+        # With SINGLE it commits to the output with the index of the input, so
+        # tell the Constructors to keep the two together
+        if output_type == SIGHASH_SINGLE:
+            flags |= PSBT_HAS_SIGHASH_SINGLE
+
+        # The field is optional, so don't add it just to say that nothing can
+        # be modified
+        if self.tx_modifiable is not None or flags:
+            self.tx_modifiable = flags
 
     def _get_script_pubkey(self, input_index: int) -> Optional[Script]:
         """Get the scriptPubKey for the given input from UTXO data."""
@@ -771,6 +1419,17 @@ class PSBT:
             prev_tx = psi.non_witness_utxo
             return prev_tx.outputs[txin.txout_index].script_pubkey
         return None
+
+    @staticmethod
+    def _is_legacy(script_pubkey: Script, redeem_script: Optional[Script]) -> bool:
+        """Check if the input that spends the scriptPubKey doesn't use segwit."""
+        script = script_pubkey
+        if _is_p2sh(script_pubkey):
+            # Only the redeemScript can tell
+            if redeem_script is None:
+                return False
+            script = redeem_script
+        return not (_is_p2wpkh(script) or _is_p2wsh(script) or _is_p2tr(script))
 
     def _get_witness_amount(self, input_index: int) -> int:
         """Get the amount for segwit signing."""
@@ -795,46 +1454,102 @@ class PSBT:
     def combine(self, other: "PSBT") -> "PSBT":
         """Combine this PSBT with another, returning a new merged PSBT.
 
-        Both PSBTs must have the same unsigned transaction.
+        Both PSBTs must have the same version and be for the same transaction. If
+        both have a value for the same field, the one of other is used.
         """
-        if self.tx.to_bytes(False) != other.tx.to_bytes(False):
+        if self.version != other.version:
+            raise ValueError(
+                f"Cannot combine a version {self.version} PSBT with a version "
+                f"{other.version} PSBT: convert one of them with to_version"
+            )
+        if self.get_unique_id() != other.get_unique_id():
             raise ValueError("Cannot combine PSBTs with different unsigned transactions")
 
-        combined = PSBT(self.tx)
-        combined.unknown_global = {**self.unknown_global, **other.unknown_global}
-
-        for i in range(len(self.inputs)):
-            dst = combined.inputs[i]
-            for src in (self.inputs[i], other.inputs[i]):
-                if src.non_witness_utxo is not None:
-                    dst.non_witness_utxo = src.non_witness_utxo
-                if src.witness_utxo is not None:
-                    dst.witness_utxo = src.witness_utxo
-                dst.partial_sigs.update(src.partial_sigs)
-                if src.sighash_type is not None:
-                    dst.sighash_type = src.sighash_type
-                if src.redeem_script is not None:
-                    dst.redeem_script = src.redeem_script
-                if src.witness_script is not None:
-                    dst.witness_script = src.witness_script
-                dst.bip32_derivs.update(src.bip32_derivs)
-                if src.final_scriptsig is not None:
-                    dst.final_scriptsig = src.final_scriptsig
-                if src.final_scriptwitness is not None:
-                    dst.final_scriptwitness = src.final_scriptwitness
-                dst.unknown.update(src.unknown)
-
-        for i in range(len(self.outputs)):
-            dst = combined.outputs[i]
-            for src in (self.outputs[i], other.outputs[i]):
-                if src.redeem_script is not None:
-                    dst.redeem_script = src.redeem_script
-                if src.witness_script is not None:
-                    dst.witness_script = src.witness_script
-                dst.bip32_derivs.update(src.bip32_derivs)
-                dst.unknown.update(src.unknown)
-
+        combined = PSBT(self.tx, self.version)
+        combined._merge_metadata(self)
+        combined._merge_metadata(other)
+        if self.version == 2:
+            combined._combine_v2_fields(self, other)
         return combined
+
+    def _merge_metadata(self, other: "PSBT") -> None:
+        """Merge the fields that are common to all versions from another PSBT."""
+        self.unknown_global.update(other.unknown_global)
+
+        for dst, src in zip(self.inputs, other.inputs):
+            if src.non_witness_utxo is not None:
+                dst.non_witness_utxo = src.non_witness_utxo
+            if src.witness_utxo is not None:
+                dst.witness_utxo = src.witness_utxo
+            dst.partial_sigs.update(src.partial_sigs)
+            if src.sighash_type is not None:
+                dst.sighash_type = src.sighash_type
+            if src.redeem_script is not None:
+                dst.redeem_script = src.redeem_script
+            if src.witness_script is not None:
+                dst.witness_script = src.witness_script
+            dst.bip32_derivs.update(src.bip32_derivs)
+            if src.final_scriptsig is not None:
+                dst.final_scriptsig = src.final_scriptsig
+            if src.final_scriptwitness is not None:
+                dst.final_scriptwitness = src.final_scriptwitness
+            dst.unknown.update(src.unknown)
+
+        for dst, src in zip(self.outputs, other.outputs):
+            if src.redeem_script is not None:
+                dst.redeem_script = src.redeem_script
+            if src.witness_script is not None:
+                dst.witness_script = src.witness_script
+            dst.bip32_derivs.update(src.bip32_derivs)
+            dst.unknown.update(src.unknown)
+
+    def _combine_v2_fields(self, first: "PSBT", second: "PSBT") -> None:
+        """Set the version 2 fields that can differ between two PSBTs."""
+        self.fallback_locktime = first.fallback_locktime
+        if second.fallback_locktime is not None:
+            self.fallback_locktime = second.fallback_locktime
+
+        # Something can be added only if both allow it, as either can have a
+        # signature that doesn't. SIGHASH_SINGLE is in use if either has it.
+        if first.tx_modifiable is None and second.tx_modifiable is None:
+            self.tx_modifiable = None
+        else:
+            flags1 = first.tx_modifiable or 0
+            flags2 = second.tx_modifiable or 0
+            has_single = (flags1 | flags2) & PSBT_HAS_SIGHASH_SINGLE
+            self.tx_modifiable = (flags1 & flags2) | has_single
+
+        for dst, src1, src2 in zip(self.inputs, first.inputs, second.inputs):
+            dst.sequence = None  # the input has the one of the transaction
+            for src in (src1, src2):
+                if src.sequence is not None:
+                    dst.sequence = src.sequence
+                if src.required_time_locktime is not None:
+                    dst.required_time_locktime = src.required_time_locktime
+                if src.required_height_locktime is not None:
+                    dst.required_height_locktime = src.required_height_locktime
+
+    # ------------------------------------------------------------------
+    # Converter
+    # ------------------------------------------------------------------
+
+    def to_version(self, version: int) -> "PSBT":
+        """Convert this PSBT to a version, returning a new PSBT.
+
+        The transaction stays the same, so any signatures remain valid. Version
+        0 can't keep the required locktimes of the inputs or what is modifiable,
+        so converting to it fixes the transaction as it is now.
+
+        Parameters
+        ----------
+        version : int
+            The version to convert to, 0 or 2.
+        """
+        if version == self.version:
+            return PSBT.from_bytes(self.to_bytes())
+        converted = PSBT(self.tx, version)
+        converted._merge_metadata(self)
+        return converted
 
     # ------------------------------------------------------------------
     # Finalizer
@@ -851,12 +1566,7 @@ class PSBT:
         # BIP-174: don't finalize with a signature that doesn't use the
         # sighash type stored in the PSBT
         if psi.sighash_type is not None:
-            for sig in psi.partial_sigs.values():
-                if not sig or sig[-1] != psi.sighash_type:
-                    raise ValueError(
-                        f"A signature of input {input_index} does not use the "
-                        f"sighash type {psi.sighash_type:#x} stored in the PSBT"
-                    )
+            self._check_sighash_types(input_index, psi.sighash_type)
 
         script_pubkey = self._get_script_pubkey(input_index)
         if script_pubkey is None:
@@ -881,7 +1591,8 @@ class PSBT:
         else:
             raise ValueError("Unsupported script type for finalization")
 
-        # Clear non-final fields after finalization
+        # Clear non-final fields after finalization. The version 2 fields that
+        # describe the input stay, since the transaction is built from them.
         psi.partial_sigs = {}
         psi.sighash_type = None
         psi.redeem_script = None
@@ -905,7 +1616,7 @@ class PSBT:
         if len(psi.partial_sigs) != 1:
             raise ValueError("P2WPKH finalization requires exactly one signature")
         pubkey, sig = next(iter(psi.partial_sigs.items()))
-        psi.final_scriptsig = Script([])
+        # BIP-174: an empty scriptSig should remain unset
         psi.final_scriptwitness = [sig, pubkey]
 
     @staticmethod
@@ -926,7 +1637,7 @@ class PSBT:
             raise ValueError("P2WSH finalization currently only supports multisig")
         m, n, script_pubkeys = ms
         ordered_sigs = _order_sigs_for_multisig(psi.partial_sigs, script_pubkeys, m)
-        psi.final_scriptsig = Script([])
+        # BIP-174: an empty scriptSig should remain unset
         psi.final_scriptwitness = [b""] + ordered_sigs + [ws.to_bytes()]
 
     @staticmethod
@@ -995,15 +1706,18 @@ class PSBT:
             if psi.final_scriptwitness is not None:
                 has_witness = True
 
+        unsigned_tx = self.tx
         inputs = []
-        for i, txin in enumerate(self.tx.inputs):
+        for i, txin in enumerate(unsigned_tx.inputs):
             new_in = TxInput(txin.txid, txin.txout_index, sequence=txin.sequence)
             psi = self.inputs[i]
             if psi.final_scriptsig is not None:
                 new_in.script_sig = psi.final_scriptsig
             inputs.append(new_in)
 
-        outputs = [TxOutput(txout.amount, txout.script_pubkey) for txout in self.tx.outputs]
+        outputs = [
+            TxOutput(txout.amount, txout.script_pubkey) for txout in unsigned_tx.outputs
+        ]
 
         witnesses = []
         if has_witness:
@@ -1018,8 +1732,8 @@ class PSBT:
         return Transaction(
             inputs=inputs,
             outputs=outputs,
-            locktime=self.tx.locktime,
-            version=self.tx.version,
+            locktime=unsigned_tx.locktime,
+            version=unsigned_tx.version,
             has_segwit=has_witness,
             witnesses=witnesses,
         )
