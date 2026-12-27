@@ -34,6 +34,12 @@ witness stack.
    :language: python
    :linenos:
 
+With PSBT
+---------
+
+A PSBT can carry the internal key, the scripts and the control blocks, so that
+each signer only needs a private key. See the Taproot section in :doc:`psbt`.
+
 Multiple Script Paths
 ---------------------
 
