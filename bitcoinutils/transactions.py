@@ -200,7 +200,9 @@ class TxInput:
     def copy(cls, txin: "TxInput") -> "TxInput":
         """Deep copy of TxInput"""
 
-        return cls(txin.txid, txin.txout_index, txin.script_sig, txin.sequence)
+        return cls(
+            txin.txid, txin.txout_index, Script.copy(txin.script_sig), txin.sequence
+        )
 
 
 class TxWitnessInput:
@@ -239,7 +241,7 @@ class TxWitnessInput:
     def copy(cls, txwin: "TxWitnessInput") -> "TxWitnessInput":
         """Deep copy of TxWitnessInput"""
 
-        return cls(txwin.stack)
+        return cls(list(txwin.stack))
 
     def __str__(self) -> str:
         return str(
@@ -347,7 +349,7 @@ class TxOutput:
     def copy(cls, txout: "TxOutput") -> "TxOutput":
         """Deep copy of TxOutput"""
 
-        return cls(txout.amount, txout.script_pubkey)
+        return cls(txout.amount, Script.copy(txout.script_pubkey))
 
 
 def _hash256(data: bytes) -> bytes:
