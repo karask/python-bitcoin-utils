@@ -168,6 +168,18 @@ class TestPublicKeys(unittest.TestCase):
         pub = PublicKey.from_hex(self.public_key_hex)
         self.assertEqual(pub.to_hex(compressed=False), self.public_key_hex)
 
+    def test_pubkey_uncompressed_with_invalid_prefix(self):
+        for prefix in ("02", "05"):
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(TypeError):
+                    PublicKey(prefix + self.public_key_hex[2:])
+
+    def test_pubkey_with_invalid_length(self):
+        for length in (0, 1, 31, 34, 64, 66):
+            with self.subTest(length=length):
+                with self.assertRaises(ValueError):
+                    PublicKey("0x" + (self.public_key_hex + "00")[: 2 * length])
+
     def test_get_uncompressed_address(self):
         pub = PublicKey(self.public_key_hex)
         self.assertEqual(pub.get_address(compressed=False).to_string(), self.address)
