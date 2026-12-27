@@ -131,6 +131,11 @@ def _generate_merkle_path(all_leafs, target_leaf_index):
     ----------
     merkle_path : bytes
         Tagged hash representing the merkle path.
+
+    Raises
+    ------
+    IndexError
+        If there is no leaf script with that index.
     """
     traversed = 0
 
@@ -157,9 +162,14 @@ def _generate_merkle_path(all_leafs, target_leaf_index):
             traversed += 1
             return tapleaf_tagged_hash(level), False
 
-    merkle_path = traverse_level(all_leafs)
+    merkle_path, found = traverse_level(all_leafs)
+    if not found:
+        raise IndexError(
+            f"There is no leaf script with index {target_leaf_index}, the tree "
+            f"has {traversed}"
+        )
 
-    return merkle_path[0]
+    return merkle_path
 
 
 def get_tag_hashed_merkle_root(

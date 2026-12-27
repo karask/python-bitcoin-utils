@@ -347,6 +347,20 @@ class TestTaprootDigestSighashChecks(unittest.TestCase):
         )
 
 
+class TestControlBlockIndex(unittest.TestCase):
+    def test_index_out_of_range_is_rejected(self):
+        setup("testnet")
+        pub = PrivateKey(secret_exponent=1).get_public_key()
+        a, b, c = Script(["OP_1"]), Script(["OP_2"]), Script(["OP_3"])
+        for scripts, count in ((a, 1), ([a], 1), ([a, b], 2), ([[a, b], c], 3)):
+            for index in range(count):
+                ControlBlock(pub, scripts, index)
+            for index in (-1, count):
+                with self.subTest(scripts=count, index=index):
+                    with self.assertRaises(IndexError):
+                        ControlBlock(pub, scripts, index)
+
+
 class TestCreateP2trWithTwoTapScripts(unittest.TestCase):
     def setUp(self):
         setup("testnet")
