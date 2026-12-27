@@ -644,6 +644,62 @@ class TestPSBTSignWithOtherKey(unittest.TestCase):
                 self.assertTrue(psbt.sign_input(0, self.sk))
 
 
+class TestPSBTFinalizeP2SH(unittest.TestCase):
+    """Legacy P2SH inputs with a redeem script that needs one signature."""
+
+    def setUp(self):
+        setup("testnet")
+        # the private key 1
+        self.sk = PrivateKey(secret_exponent=1)
+        self.pub = self.sk.get_public_key()
+
+    def _sign(self, redeem):
+        prev_tx = Transaction(
+            [TxInput("ab" * 32, 0)], [TxOutput(1000, redeem.to_p2sh_script_pub_key())]
+        )
+        tx = Transaction([TxInput(prev_tx.get_txid(), 0)], [TxOutput(900, redeem)])
+        psbt = PSBT(tx)
+        psbt.update_input(0, non_witness_utxo=prev_tx, redeem_script=redeem)
+        psbt.sign_input(0, self.sk)
+        return psbt, self.sk.sign_input(tx, 0, redeem)
+
+    def test_p2pk(self):
+        redeem = Script([self.pub.to_hex(), "OP_CHECKSIG"])
+        psbt, sig = self._sign(redeem)
+        psbt.finalize()
+        self.assertEqual(
+            psbt.extract_transaction().inputs[0].script_sig.script,
+            [sig, redeem.to_hex()],
+        )
+
+    def test_p2pkh(self):
+        redeem = self.pub.get_address().to_script_pub_key()
+        psbt, sig = self._sign(redeem)
+        psbt.finalize()
+        self.assertEqual(
+            psbt.extract_transaction().inputs[0].script_sig.script,
+            [sig, self.pub.to_hex(), redeem.to_hex()],
+        )
+
+    def test_other_script_fails(self):
+        # the public key in the scriptSig would make this spend invalid
+        redeem = Script(
+            [
+                "OP_10",
+                "OP_CHECKSEQUENCEVERIFY",
+                "OP_DROP",
+                self.pub.to_hex(),
+                "OP_CHECKSIG",
+            ]
+        )
+        psbt, _ = self._sign(redeem)
+        with self.assertRaisesRegex(ValueError, "only supports"):
+            psbt.finalize()
+        # the signature is still there for another finalizer
+        self.assertEqual(len(psbt.inputs[0].partial_sigs), 1)
+        self.assertIsNone(psbt.inputs[0].final_scriptsig)
+
+
 class TestPSBTCombiner(unittest.TestCase):
     """Test combining PSBTs from different signers."""
 

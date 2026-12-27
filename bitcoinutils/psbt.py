@@ -942,9 +942,14 @@ class PSBT:
                 and len(h_to_b(rs.script[0])) in (33, 65)
             ):
                 psi.final_scriptsig = Script([b_to_h(sig), rs.to_hex()])
-            else:
+            elif _is_p2pkh(rs):
                 psi.final_scriptsig = Script(
                     [b_to_h(sig), b_to_h(pubkey), rs.to_hex()]
+                )
+            else:
+                # Other scripts can need any input, so don't guess it
+                raise ValueError(
+                    "P2SH finalization only supports multisig, P2PK and P2PKH"
                 )
         else:
             raise ValueError("Cannot finalize P2SH input: unsupported script pattern")
