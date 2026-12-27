@@ -19,6 +19,11 @@ From a Mnemonic
    private_key = wallet.get_private_key()
    print(private_key.get_public_key().get_segwit_address().to_string())
 
+The words must be from the English BIP-39 list and the checksum must be right,
+otherwise a ``ValueError`` is raised. This way a typo doesn't silently give another
+wallet. Use ``HDWallet.from_mnemonic(mnemonic, check_mnemonic=False)`` for a
+mnemonic in another language.
+
 From an Extended Private Key
 ----------------------------
 

@@ -25,6 +25,7 @@ from typing import Optional
 
 from base58check import b58decode  # type: ignore
 
+from bitcoinutils.bip39_english import ENGLISH_WORDS
 from bitcoinutils.keys import PrivateKey
 from bitcoinutils.utils import h_to_b
 
@@ -44,6 +45,40 @@ def _normalize_bip39_text(text: str) -> str:
     """Normalize mnemonic/passphrase text as required by BIP-39."""
 
     return unicodedata.normalize("NFKD", text)
+
+
+def _check_mnemonic(mnemonic: str) -> None:
+    """Check the words and the checksum of an English BIP-39 mnemonic.
+
+    Any text gives a seed, so without this check a typo gives another wallet.
+    """
+
+    words = _normalize_bip39_text(mnemonic).split(" ")
+    if len(words) not in (12, 15, 18, 21, 24):
+        raise ValueError(
+            "A mnemonic has 12, 15, 18, 21 or 24 words separated by single "
+            f"spaces, not {len(words)}"
+        )
+
+    # each word stands for 11 bits
+    bits = ""
+    for position, word in enumerate(words, start=1):
+        if word not in ENGLISH_WORDS:
+            raise ValueError(
+                f"Word {position} of the mnemonic is not in the English BIP-39 "
+                "word list"
+            )
+        bits += f"{ENGLISH_WORDS.index(word):011b}"
+
+    # the bits are the entropy followed by its checksum, which is the first bits
+    # of the entropy's SHA-256, 1 for every 32 bits of entropy
+    checksum_length = len(bits) // 33
+    entropy = int(bits[:-checksum_length], 2).to_bytes(checksum_length * 4, "big")
+    first_hash_byte = hashlib.sha256(entropy).digest()[0]
+    if bits[-checksum_length:] != f"{first_hash_byte:08b}"[:checksum_length]:
+        raise ValueError(
+            "Invalid mnemonic checksum: a word is wrong or in the wrong position"
+        )
 
 
 def _mnemonic_to_seed(mnemonic: str, passphrase: str = "") -> bytes:
@@ -192,6 +227,10 @@ class HDWallet:
     The wrapper supports deriving Bitcoin private keys from a BIP-39 mnemonic
     or an extended private key. It does not implement the full external
     ``hdwallet`` package API.
+
+    A mnemonic must be a valid English one, otherwise a ``ValueError`` is raised.
+    Pass ``check_mnemonic=False`` for other languages, or for a wallet that was
+    created from a text that is not a valid mnemonic.
     """
 
     def __init__(
@@ -199,6 +238,7 @@ class HDWallet:
         xprivate_key: Optional[str] = None,
         path: Optional[str] = None,
         mnemonic: Optional[str] = None,
+        check_mnemonic: bool = True,
     ):
         if mnemonic and xprivate_key:
             raise ValueError("Pass either mnemonic or xprivate_key, not both")
@@ -209,6 +249,8 @@ class HDWallet:
         self._chain_code: Optional[bytes] = None
 
         if mnemonic:
+            if check_mnemonic:
+                _check_mnemonic(mnemonic)
             self._root_private_key, self._root_chain_code = _master_key_from_seed(
                 _mnemonic_to_seed(mnemonic)
             )
@@ -226,10 +268,10 @@ class HDWallet:
             self.from_path(path)
 
     @classmethod
-    def from_mnemonic(cls, mnemonic: str):
+    def from_mnemonic(cls, mnemonic: str, check_mnemonic: bool = True):
         """Instantiate from a BIP-39 mnemonic code."""
 
-        return cls(mnemonic=mnemonic)
+        return cls(mnemonic=mnemonic, check_mnemonic=check_mnemonic)
 
     @classmethod
     def from_xprivate_key(cls, xprivate_key: str, path: Optional[str] = None):
