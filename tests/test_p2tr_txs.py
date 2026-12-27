@@ -330,6 +330,22 @@ class TestTaprootDigestSighashChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.tx.get_transaction_taproot_digest(1, *self.args, sighash=0x03)
 
+    def test_script_pubkeys_and_amounts_of_all_inputs_are_needed(self):
+        spk, amount = self.spk, 5000
+        for script_pubkeys, amounts in (
+            ([spk], [amount, amount]),
+            ([spk, spk], [amount]),
+            ([spk] * 3, [amount] * 3),
+        ):
+            with self.subTest(scripts=len(script_pubkeys), amounts=len(amounts)):
+                with self.assertRaisesRegex(ValueError, "has 2 inputs"):
+                    self.tx.get_transaction_taproot_digest(0, script_pubkeys, amounts)
+        # SIGHASH_ANYONECANPAY doesn't commit to the other inputs
+        self.assertEqual(
+            self.tx.get_transaction_taproot_digest(0, [spk], [amount], sighash=0x81),
+            self.tx.get_transaction_taproot_digest(0, *self.args, sighash=0x81),
+        )
+
 
 class TestCreateP2trWithTwoTapScripts(unittest.TestCase):
     def setUp(self):

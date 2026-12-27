@@ -1047,6 +1047,14 @@ class Transaction:
 
         # Data about the transaction
         if not anyone_can_pay:
+            # the signature commits to the amount and script of every input
+            if not len(script_pubkeys) == len(amounts) == len(self.inputs):
+                raise ValueError(
+                    f"The transaction has {len(self.inputs)} inputs, but "
+                    f"{len(script_pubkeys)} script_pubkeys and {len(amounts)} "
+                    "amounts were given"
+                )
+
             # the SHA256 of the serialization of all input outpoints
             for txin in self.inputs:
                 hash_prevouts += h_to_b(txin.txid)[::-1] + struct.pack(
