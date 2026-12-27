@@ -48,6 +48,7 @@ PSBT_FILE = "unsigned.psbt"
 KEYS_FILE = "keys.json"
 
 FUND_AMOUNT = 1.0  # BTC to send to the multisig
+FUND_FEE_RATE = 10  # fee rate of the transaction that sends them, in sat/vB
 SPEND_AMOUNT = 0.999  # BTC to send out (the rest is fee)
 
 
@@ -99,12 +100,23 @@ def main():
     # ------------------------------------------------------------------
     # 3. Fund the multisig address from the node's wallet
     # ------------------------------------------------------------------
-    # On regtest with few blocks, fee estimation has no data. Set a
-    # wallet-level fallback fee rate so sendtoaddress succeeds.
-    proxy.settxfee(0.0001)
-
+    # On regtest with few blocks, fee estimation has no data, so pass the fee
+    # rate to sendtoaddress. It is the 10th argument, after comment, comment_to,
+    # subtractfeefromamount, replaceable, conf_target, estimate_mode and
+    # avoid_reuse, which keep their default values.
     print(f"\nSending {FUND_AMOUNT} BTC to multisig address...")
-    funding_txid = proxy.sendtoaddress(p2sh_address_str, FUND_AMOUNT)
+    funding_txid = proxy.sendtoaddress(
+        p2sh_address_str,
+        FUND_AMOUNT,
+        "",
+        "",
+        False,
+        None,
+        None,
+        "unset",
+        None,
+        FUND_FEE_RATE,
+    )
     print(f"Funding txid: {funding_txid}")
 
     # Mine a block so the funding tx confirms
