@@ -66,6 +66,18 @@ class TestDescriptors(unittest.TestCase):
         parsed = parse_descriptor(f"{desc}#02wpgw69", require_checksum=True)
         self.assertTrue(parsed.validate_checksum())
 
+    def test_checksum_of_normalized_descriptor(self):
+        for text in (f"pkh({PUB1.upper()})", "raw(6A02ABCD)"):
+            with self.subTest(text=text):
+                parsed = parse_descriptor(
+                    add_descriptor_checksum(text), require_checksum=True
+                )
+                self.assertTrue(parsed.validate_checksum())
+                self.assertEqual(
+                    parsed.to_string(with_checksum=True),
+                    f"{parsed.to_string()}#{parsed.checksum}",
+                )
+
     def test_invalid_checksum_rejected(self):
         with self.assertRaises(DescriptorError):
             parse_descriptor(f"pkh({PUB1})#02wpgw69", require_checksum=True)

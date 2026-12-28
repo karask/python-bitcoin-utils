@@ -301,6 +301,9 @@ def parse_descriptor(desc: str, require_checksum: bool = False) -> Descriptor:
     parsed, cursor = _parse_expression(body, 0)
     if cursor != len(body):
         raise DescriptorError(f"Unexpected descriptor text at position {cursor}")
+    if checksum is not None:
+        # hex is stored in lowercase, so the checksum has to match that text
+        checksum = descriptor_checksum(parsed._body())
     parsed = Descriptor(parsed.name, parsed.args, checksum)
     _validate_descriptor(parsed, is_top_level=True, parent=None)
     return parsed
