@@ -278,10 +278,10 @@ class Descriptor:
             raise DescriptorError("Multisig threshold must be an integer")
         keys = list(self.args[1:])
         if self.name == "sortedmulti":
-            keys.sort(key=lambda key: key.compressed_hex())  # type: ignore[union-attr]
+            keys.sort(key=lambda key: key.legacy_hex())  # type: ignore[union-attr]
         return Script(
             [f"OP_{threshold}"]
-            + [key.compressed_hex() for key in keys]  # type: ignore[union-attr]
+            + [key.legacy_hex() for key in keys]  # type: ignore[union-attr]
             + [f"OP_{len(keys)}", "OP_CHECKMULTISIG"]
         )
 
@@ -394,8 +394,8 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
         if not all(isinstance(arg, str) for arg in key_args):
             raise DescriptorError(f"{name}() accepts only public key arguments")
         keys = tuple(_Key.parse(arg) for arg in key_args)  # type: ignore[arg-type]
-        if not all(key.is_compressed() for key in keys):
-            raise DescriptorError(f"{name}() requires compressed public keys")
+        if any(key.is_x_only() for key in keys):
+            raise DescriptorError(f"{name}() does not accept x-only public keys")
         return Descriptor(name, (threshold,) + keys)
 
     if name == "addr":
@@ -458,6 +458,12 @@ def _validate_descriptor(
         # script is the redeem script, a single push of at most 520 bytes
         if is_top_level and len(desc.args) - 1 > 3:
             raise DescriptorError("Bare multisig can have at most 3 public keys")
+        # BIP-383: uncompressed keys are fine in bare and sh() multisig, but
+        # segwit scripts only take compressed keys
+        if parent == "wsh" and not all(
+            desc._key(i).is_compressed() for i in range(1, len(desc.args))
+        ):
+            raise DescriptorError(f"{name}() inside wsh() requires compressed public keys")
         if parent == "sh" and len(desc._multisig_script().to_bytes()) > 520:
             raise DescriptorError("P2SH redeem script is larger than 520 bytes")
 

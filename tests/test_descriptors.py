@@ -333,6 +333,32 @@ class TestDescriptors(unittest.TestCase):
         self.assertEqual(desc.to_script_pub_key().to_hex(), "0051")
         self.assertEqual(desc.to_string(), "raw(0051)")
 
+    def test_multisig_allows_uncompressed_keys_outside_segwit(self):
+        # BIP-383 and Bitcoin Core allow uncompressed keys in bare and sh()
+        # multisig, and the script must keep them uncompressed
+        redeem = "51" + "41" + UNCOMPRESSED_PUB1 + "21" + PUB2 + "52ae"
+        bare = parse_descriptor(f"multi(1,{UNCOMPRESSED_PUB1},{PUB2})")
+        self.assertEqual(bare.to_script_pub_key().to_hex(), redeem)
+        sh = parse_descriptor(f"sh(multi(1,{UNCOMPRESSED_PUB1},{PUB2}))")
+        self.assertEqual(
+            sh.to_address().to_string(),
+            P2shAddress(script=Script.from_raw(redeem)).to_string(),
+        )
+        # sortedmulti sorts the keys as serialized, so 04... comes after 02...
+        sorted_desc = parse_descriptor(f"sortedmulti(1,{UNCOMPRESSED_PUB1},{PUB2})")
+        self.assertEqual(
+            sorted_desc.to_script_pub_key().to_hex(),
+            "51" + "21" + PUB2 + "41" + UNCOMPRESSED_PUB1 + "52ae",
+        )
+        for desc in (
+            f"wsh(multi(1,{UNCOMPRESSED_PUB1},{PUB2}))",
+            f"sh(wsh(multi(1,{UNCOMPRESSED_PUB1},{PUB2})))",
+            f"multi(1,{XONLY_PUB1})",
+        ):
+            with self.subTest(desc=desc):
+                with self.assertRaises(DescriptorError):
+                    parse_descriptor(desc)
+
     def test_invalid_nesting_rejected(self):
         invalid = [
             f"wsh(wpkh({PUB1}))",
