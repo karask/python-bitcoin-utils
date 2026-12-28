@@ -318,7 +318,8 @@ class TxOutput:
             raise TypeError("Input must be a hexadecimal string or bytes")
 
         # Unpack the amount of the TxOutput directly in bytes
-        amount_format = "<Q"  # Little-endian unsigned long long (8 bytes)
+        # signed, like Bitcoin Core's CAmount and like TxOutput.to_bytes()
+        amount_format = "<q"
         (amount,) = struct.unpack_from(amount_format, txoutputraw, cursor)
         cursor += struct.calcsize(amount_format)
 

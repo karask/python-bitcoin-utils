@@ -27,6 +27,20 @@ class TestFromRaw(unittest.TestCase):
 
         self.assertEqual(tx_from_raw.to_hex(), self.raw_coinbase_tx)
 
+    def test_negative_output_amount(self):
+        # "Negative output" case of Bitcoin Core's tx_invalid.json; amounts are
+        # signed, so the output reads as -1 and the tx serializes back the same
+        raw = (
+            "01000000010001000000000000000000000000000000000000000000000000000000"
+            "000000000000006d4830450220063222cbb128731fc09de0d7323746539166544d6c"
+            "1df84d867ccea84bcc8903022100bf568e8552844de664cd41648a031554327aa884"
+            "4af34b4f27397c65b92c04de0123210243ec37dee0e2e053a9c976f43147e79bc7d9"
+            "dc606ea51010af1ac80db6b069e1acffffffff01ffffffffffffffff015100000000"
+        )
+        tx = Transaction.from_raw(raw)
+        self.assertEqual(tx.outputs[0].amount, -1)
+        self.assertEqual(tx.to_hex(), raw)
+
     def test_tx_with_missing_or_extra_bytes(self):
         # Bitcoin Core can't decode a tx whose data ends early (here in the
         # locktime or in the last witness item) or goes on after the locktime
