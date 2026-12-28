@@ -736,7 +736,7 @@ class PublicKey:
         return key_hex[:64]
 
     def to_taproot_hex(
-        self, scripts: Optional[Union[Script, List[Script], List[List[Script]]]] = None
+        self, scripts: Optional[Union[Script, List[Script], List[List[Script]], bytes]] = None
     ) -> Tuple[str, bool]:
         """Returns the tweaked x coordinate of the public key as a hex string.
 
@@ -744,6 +744,7 @@ class PublicKey:
         ==========
         scripts : list[ list[Script] ]
             a list of list of Scripts describing the merkle tree of scripts to commit
+            or the merkle root of that tree as bytes
         """
 
         # Tweak public key (BIP340)

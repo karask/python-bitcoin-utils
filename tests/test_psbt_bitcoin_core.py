@@ -33,12 +33,8 @@ from bitcoinutils.utils import h_to_b, to_satoshis
 
 VECTORS_FILE = os.path.join(os.path.dirname(__file__), "bitcoin_core_rpc_psbt.json")
 
-# Vectors with invalid fields of BIP-371 (taproot), which are unknown fields for
+# Vectors with invalid fields of BIP-373 (MuSig2), which are unknown fields for
 # the library, so it keeps them as they are
-TAPROOT_INVALID = {28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 41}
-TAPROOT_INVALID_WITH_MSG = {1}
-
-# The same for the fields of BIP-373 (MuSig2)
 MUSIG2_INVALID_WITH_MSG = set(range(2, 20))
 
 
@@ -72,15 +68,13 @@ class TestBitcoinCorePSBTVectors(unittest.TestCase):
 
     def test_invalid(self):
         for i, psbt_b64 in enumerate(self.vectors["invalid"]):
-            if i in TAPROOT_INVALID:
-                continue
             with self.subTest(vector=i):
                 with self.assertRaises(ValueError):
                     PSBT.from_base64(psbt_b64)
 
     def test_invalid_with_message(self):
         for i, (psbt_b64, message) in enumerate(self.vectors["invalid_with_msg"]):
-            if i in TAPROOT_INVALID_WITH_MSG or i in MUSIG2_INVALID_WITH_MSG:
+            if i in MUSIG2_INVALID_WITH_MSG:
                 continue
             with self.subTest(vector=i, message=message):
                 with self.assertRaises(ValueError):

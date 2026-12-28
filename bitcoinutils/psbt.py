@@ -16,6 +16,10 @@ Implements both versions of PSBT:
 - version 0, https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
 - version 2, https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki
 
+and the taproot fields, which both versions can have:
+
+- https://github.com/bitcoin/bips/blob/master/bip-0371.mediawiki
+
 A version 0 PSBT has the complete unsigned transaction in its global map, so
 the inputs and outputs are fixed from the start. A version 2 PSBT has no
 transaction; its parts are in the maps of the inputs and outputs that they
@@ -30,11 +34,14 @@ import base64
 
 from bitcoinutils.constants import (
     FINAL_TX_SEQUENCE,
+    LEAF_VERSION_TAPSCRIPT,
     SIGHASH_ALL,
     SIGHASH_ANYONECANPAY,
     SIGHASH_NONE,
     SIGHASH_SINGLE,
+    TAPROOT_SIGHASH_ALL,
 )
+from bitcoinutils.keys import PublicKey
 from bitcoinutils.ripemd160 import ripemd160
 from bitcoinutils.script import (
     Script,
@@ -51,8 +58,11 @@ from bitcoinutils.transactions import (
     TxWitnessInput,
 )
 from bitcoinutils.utils import (
+    ControlBlock,
     encode_varint,
-    parse_compact_size,
+    get_tag_hashed_merkle_root,
+    tapbranch_tagged_hash,
+    tapleaf_tagged_hash,
     h_to_b,
     b_to_h,
 )
@@ -85,6 +95,12 @@ PSBT_IN_OUTPUT_INDEX = 0x0F
 PSBT_IN_SEQUENCE = 0x10
 PSBT_IN_REQUIRED_TIME_LOCKTIME = 0x11
 PSBT_IN_REQUIRED_HEIGHT_LOCKTIME = 0x12
+PSBT_IN_TAP_KEY_SIG = 0x13
+PSBT_IN_TAP_SCRIPT_SIG = 0x14
+PSBT_IN_TAP_LEAF_SCRIPT = 0x15
+PSBT_IN_TAP_BIP32_DERIVATION = 0x16
+PSBT_IN_TAP_INTERNAL_KEY = 0x17
+PSBT_IN_TAP_MERKLE_ROOT = 0x18
 
 # Per-output types
 PSBT_OUT_REDEEM_SCRIPT = 0x00
@@ -92,6 +108,9 @@ PSBT_OUT_WITNESS_SCRIPT = 0x01
 PSBT_OUT_BIP32_DERIVATION = 0x02
 PSBT_OUT_AMOUNT = 0x03
 PSBT_OUT_SCRIPT = 0x04
+PSBT_OUT_TAP_INTERNAL_KEY = 0x05
+PSBT_OUT_TAP_TREE = 0x06
+PSBT_OUT_TAP_BIP32_DERIVATION = 0x07
 
 # Flags of PSBT_GLOBAL_TX_MODIFIABLE
 PSBT_INPUTS_MODIFIABLE = 0x01  # inputs can be added
@@ -101,6 +120,8 @@ PSBT_HAS_SIGHASH_SINGLE = 0x04  # an input is signed with SIGHASH_SINGLE
 # A transaction locktime below this is a block height, otherwise it is a time
 LOCKTIME_THRESHOLD = 500_000_000
 
+# BIP-341 allows up to 128 hashes in a merkle path, so no tapleaf is deeper
+TAPROOT_MAX_DEPTH = 128
 
 # Sets of known key types for validation
 _KNOWN_GLOBAL_SINGLE_BYTE_KEYS = {
@@ -126,6 +147,9 @@ _KNOWN_INPUT_SINGLE_BYTE_KEYS = {
     PSBT_IN_SEQUENCE,
     PSBT_IN_REQUIRED_TIME_LOCKTIME,
     PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
+    PSBT_IN_TAP_KEY_SIG,
+    PSBT_IN_TAP_INTERNAL_KEY,
+    PSBT_IN_TAP_MERKLE_ROOT,
 }
 
 _KNOWN_INPUT_PUBKEY_KEYS = {
@@ -138,6 +162,8 @@ _KNOWN_OUTPUT_SINGLE_BYTE_KEYS = {
     PSBT_OUT_WITNESS_SCRIPT,
     PSBT_OUT_AMOUNT,
     PSBT_OUT_SCRIPT,
+    PSBT_OUT_TAP_INTERNAL_KEY,
+    PSBT_OUT_TAP_TREE,
 }
 
 _KNOWN_OUTPUT_PUBKEY_KEYS = {
@@ -176,6 +202,15 @@ def _validate_pubkey_length(pubkey: bytes, context: str) -> None:
         )
 
 
+def _check_length(value: bytes, lengths: tuple[int, ...], context: str) -> None:
+    """Validate that a value has one of the allowed lengths."""
+    if len(value) not in lengths:
+        expected = " or ".join(str(length) for length in lengths)
+        raise ValueError(
+            f"Invalid length {len(value)} of {context}: expected {expected}"
+        )
+
+
 def _has_pubkey(script: Script, pubkey: bytes) -> bool:
     """Check if the script contains the public key or its HASH160."""
     pubkey_hash = ripemd160(hashlib.sha256(pubkey).digest())
@@ -207,6 +242,140 @@ def _parse_multisig(script: Script):
     if len(pubkeys) != n:
         return None
     return (m, n, pubkeys)
+
+
+def _parse_tapscript_multisig(script: Script) -> Optional[tuple[int, list[str]]]:
+    """Parse a tapscript that needs m signatures from n public keys.
+
+    Tapscript doesn't have OP_CHECKMULTISIG. With OP_CHECKSIGADD, BIP-342 checks
+    the signatures one by one and counts the valid ones:
+
+        <key 1> OP_CHECKSIG <key 2> OP_CHECKSIGADD ... <key n> OP_CHECKSIGADD
+        <m> OP_NUMEQUAL
+
+    A script with a single key only has <key> OP_CHECKSIG.
+
+    Returns (m, [x_only_pubkey_hex_strings]) or None if not such a script.
+    """
+    # Get the pushes as they are parsed, e.g. a 17 as "11"
+    s = Script.from_raw(script.to_bytes()).script
+    if len(s) == 2:
+        m = 1
+    elif len(s) >= 4 and len(s) % 2 == 0 and s[-1] == "OP_NUMEQUAL":
+        m_op = s[-2]
+        if m_op in _OP_N_MAP:
+            m = _OP_N_MAP[m_op]
+        elif m_op.startswith("OP_"):
+            return None
+        else:
+            # Numbers above 16 are pushed as little-endian bytes
+            m = int.from_bytes(h_to_b(m_op), "little")
+        s = s[:-2]
+    else:
+        return None
+
+    pubkeys = s[0::2]
+    check_ops = s[1::2]
+    if check_ops != ["OP_CHECKSIG"] + ["OP_CHECKSIGADD"] * (len(pubkeys) - 1):
+        return None
+    if any(pubkey.startswith("OP_") or len(pubkey) != 64 for pubkey in pubkeys):
+        return None
+    if not 1 <= m <= len(pubkeys):
+        return None
+    return m, pubkeys
+
+
+def _get_taproot_sighash(sig: bytes) -> Optional[int]:
+    """Get the sighash type of a taproot signature or None if it is not valid.
+
+    BIP-341: the default type is left out, to save a byte. If there is a byte it
+    can't be the default, otherwise anyone could change the size of the witness.
+    """
+    if len(sig) == 64:
+        return TAPROOT_SIGHASH_ALL
+    if len(sig) == 65 and sig[64] != TAPROOT_SIGHASH_ALL:
+        return sig[64]
+    return None
+
+
+def _get_control_block_output(
+    control_block: bytes, script: Script
+) -> tuple[bytes, bool]:
+    """Get the output key that a control block and its tapleaf script commit to.
+
+    This is how BIP-341 checks a script path spend. A control block has:
+
+    - 1 byte with the leaf version and the parity of the output key's y
+    - 32 bytes with the internal key
+    - 32 bytes for every hash of the merkle path, from the leaf to the root
+
+    Returns the x-only output key and if its y is odd.
+    """
+    internal_key = control_block[1:33]
+    merkle_path = control_block[33:]
+
+    # Hash the leaf with its sibling, then the result with the sibling of that
+    # and so on. The last one is the merkle root.
+    node = tapleaf_tagged_hash(script)
+    for i in range(0, len(merkle_path), 32):
+        node = tapbranch_tagged_hash(node, merkle_path[i : i + 32])
+
+    # The output key is the internal key tweaked with the merkle root
+    output_key, is_odd = PublicKey.from_hex(b_to_h(internal_key)).to_taproot_hex(node)
+    return h_to_b(output_key), is_odd
+
+
+def _get_tap_tree(scripts, depth: int = 0) -> list[tuple[int, int, Script]]:
+    """Get the leaves of a script tree as PSBT_OUT_TAP_TREE describes them.
+
+    The scripts are a tree as in PublicKey.get_taproot_address, e.g. [[A, B], C]
+    becomes A and B with depth 2, then C with depth 1.
+    """
+    if not isinstance(scripts, list):
+        return [(depth, LEAF_VERSION_TAPSCRIPT, scripts)]
+    if len(scripts) == 1:
+        # There is nothing to hash the script with, so it isn't a branch
+        return _get_tap_tree(scripts[0], depth)
+    left, right = scripts
+    return _get_tap_tree(left, depth + 1) + _get_tap_tree(right, depth + 1)
+
+
+def _check_tap_tree(tree: list[tuple[int, int, Script]]) -> None:
+    """Check that the leaves of a PSBT_OUT_TAP_TREE make a complete tree.
+
+    The leaves are in depth first order. So, two consecutive nodes with the same
+    depth are the children of a node that is one level above, and going on like
+    this only the root must be left, with depth 0.
+    """
+    depths: list[int] = []
+    for depth, leaf_version, _ in tree:
+        if depth > TAPROOT_MAX_DEPTH:
+            raise ValueError(
+                f"Depth {depth} in a taproot tree is above {TAPROOT_MAX_DEPTH}"
+            )
+        # The lowest bit is the one that a control block uses for the parity
+        if leaf_version & 1:
+            raise ValueError(
+                f"Invalid leaf version {leaf_version:#x} in a taproot tree"
+            )
+        depths.append(depth)
+        while len(depths) > 1 and depths[-1] == depths[-2]:
+            depths.pop()
+            depths[-1] -= 1
+    if depths != [0]:
+        raise ValueError("The leaves of a taproot tree do not make a complete tree")
+
+
+def _check_taproot_output(
+    script_pubkey: Script, output_key: bytes, context: str
+) -> None:
+    """Check that a scriptPubKey is the taproot output with the given key."""
+    if not _is_p2tr(script_pubkey):
+        raise ValueError(f"The scriptPubKey of {context} is not taproot")
+    if h_to_b(script_pubkey.script[1]) != output_key:
+        raise ValueError(
+            f"The taproot keys and scripts of {context} do not match its scriptPubKey"
+        )
 
 
 def _check_non_witness_utxo(
@@ -311,6 +480,73 @@ def _read_kv_pair(stream: BytesIO):
     return (key_data, value_data)
 
 
+def _parse_key_origin(value: bytes, context: str) -> tuple[bytes, list[int]]:
+    """Parse the fingerprint of a master key and a derivation path from it."""
+    # 4 bytes for the fingerprint and 4 for each step of the path
+    if len(value) == 0 or len(value) % 4 != 0:
+        raise ValueError(
+            f"Invalid length {len(value)} of the key origin in {context}: "
+            "expected a multiple of 4"
+        )
+    path = [index for (index,) in struct.iter_unpack("<I", value[4:])]
+    return value[:4], path
+
+
+def _serialize_key_origin(fingerprint: bytes, path: list[int]) -> bytes:
+    """Serialize the fingerprint of a master key and a derivation path from it."""
+    value = fingerprint
+    for index in path:
+        value += struct.pack("<I", index)
+    return value
+
+
+def _parse_tap_key_origin(
+    value: bytes, context: str
+) -> tuple[list[bytes], bytes, list[int]]:
+    """Parse a taproot derivation: the hashes of the leaves and the key origin."""
+    stream = BytesIO(value)
+    num_hashes = _read_compact_size_from_stream(stream)
+    if num_hashes * 32 > len(value):
+        raise ValueError(f"The {num_hashes} leaf hashes in {context} are truncated")
+    leaf_hashes = [stream.read(32) for _ in range(num_hashes)]
+    fingerprint, path = _parse_key_origin(stream.read(), context)
+    return leaf_hashes, fingerprint, path
+
+
+def _serialize_tap_key_origin(
+    leaf_hashes: list[bytes], fingerprint: bytes, path: list[int]
+) -> bytes:
+    """Serialize a taproot derivation: the hashes of the leaves and the key origin."""
+    value = encode_varint(len(leaf_hashes)) + b"".join(leaf_hashes)
+    return value + _serialize_key_origin(fingerprint, path)
+
+
+def _parse_tap_tree(value: bytes) -> list[tuple[int, int, Script]]:
+    """Parse the leaves of a taproot tree: depth, leaf version and script."""
+    stream = BytesIO(value)
+    tree = []
+    while stream.tell() < len(value):
+        depth = _unpack("<B", stream.read(1), "a depth in a taproot tree")
+        leaf_version = _unpack("<B", stream.read(1), "a leaf version in a taproot tree")
+        script_len = _read_compact_size_from_stream(stream)
+        script_data = stream.read(script_len)
+        if len(script_data) != script_len:
+            raise ValueError("Truncated script in a taproot tree")
+        tree.append((depth, leaf_version, Script.from_raw(script_data)))
+    _check_tap_tree(tree)
+    return tree
+
+
+def _serialize_tap_tree(tree: list[tuple[int, int, Script]]) -> bytes:
+    """Serialize the leaves of a taproot tree: depth, leaf version and script."""
+    value = b""
+    for depth, leaf_version, script in tree:
+        script_data = script.to_bytes()
+        value += bytes([depth, leaf_version])
+        value += encode_varint(len(script_data)) + script_data
+    return value
+
+
 def _write_kv(key_type: int, key_data: bytes, value: bytes) -> bytes:
     """Serialize a single PSBT key-value pair."""
     key = bytes([key_type]) + key_data
@@ -333,6 +569,9 @@ class PSBTInput:
     The fields from previous_txid to required_height_locktime are only for
     version 2, where they describe the input itself. They stay None in version
     0, which has the input in its unsigned transaction.
+
+    The fields that start with tap are for taproot inputs. All their public keys
+    are x-only, i.e. 32 bytes.
     """
 
     def __init__(self):
@@ -350,6 +589,15 @@ class PSBTInput:
         self.sequence: Optional[int] = None  # None means final (0xffffffff)
         self.required_time_locktime: Optional[int] = None
         self.required_height_locktime: Optional[int] = None
+        self.tap_key_sig: Optional[bytes] = None  # for the key path
+        # (pubkey, leaf hash) -> sig, for the script path
+        self.tap_script_sigs: dict[tuple[bytes, bytes], bytes] = {}
+        # control block -> (script, leaf version)
+        self.tap_leaf_scripts: dict[bytes, tuple[Script, int]] = {}
+        # pubkey -> (hashes of the leaves that have it, fingerprint, path)
+        self.tap_bip32_derivs: dict[bytes, tuple[list[bytes], bytes, list[int]]] = {}
+        self.tap_internal_key: Optional[bytes] = None
+        self.tap_merkle_root: Optional[bytes] = None  # None if there are no scripts
         self.unknown: dict[bytes, bytes] = {}
 
 
@@ -358,6 +606,8 @@ class PSBTOutput:
 
     The amount and the script (the scriptPubKey) are only for version 2. They
     stay None in version 0, which has the output in its unsigned transaction.
+
+    The fields that start with tap are for taproot outputs.
     """
 
     def __init__(self):
@@ -366,6 +616,11 @@ class PSBTOutput:
         self.bip32_derivs: dict[bytes, tuple[bytes, list[int]]] = {}
         self.amount: Optional[int] = None
         self.script: Optional[Script] = None
+        self.tap_internal_key: Optional[bytes] = None
+        # (depth, leaf version, script) of all leaves in depth first order
+        self.tap_tree: Optional[list[tuple[int, int, Script]]] = None
+        # pubkey -> (hashes of the leaves that have it, fingerprint, path)
+        self.tap_bip32_derivs: dict[bytes, tuple[list[bytes], bytes, list[int]]] = {}
         self.unknown: dict[bytes, bytes] = {}
 
 
@@ -374,7 +629,7 @@ class PSBTOutput:
 # ---------------------------------------------------------------------------
 
 class PSBT:
-    """Partially Signed Bitcoin Transaction (BIP-174 and BIP-370).
+    """Partially Signed Bitcoin Transaction (BIP-174, BIP-370 and BIP-371).
 
     Attributes
     ----------
@@ -681,6 +936,8 @@ class PSBT:
         """Check if any input has a signature, partial or final."""
         return any(
             psi.partial_sigs
+            or psi.tap_key_sig is not None
+            or psi.tap_script_sigs
             or psi.final_scriptsig is not None
             or psi.final_scriptwitness is not None
             for psi in self.inputs
@@ -761,10 +1018,29 @@ class PSBT:
                 PSBT_IN_WITNESS_SCRIPT, psi.witness_script.to_bytes()
             )
         for pubkey, (fp, path) in psi.bip32_derivs.items():
-            value = fp
-            for idx in path:
-                value += struct.pack("<I", idx)
-            data += _write_kv(PSBT_IN_BIP32_DERIVATION, pubkey, value)
+            data += _write_kv(
+                PSBT_IN_BIP32_DERIVATION, pubkey, _serialize_key_origin(fp, path)
+            )
+        if psi.tap_key_sig is not None:
+            data += _write_kv_simple(PSBT_IN_TAP_KEY_SIG, psi.tap_key_sig)
+        for (pubkey, leaf_hash), sig in psi.tap_script_sigs.items():
+            data += _write_kv(PSBT_IN_TAP_SCRIPT_SIG, pubkey + leaf_hash, sig)
+        for control_block, (script, leaf_version) in psi.tap_leaf_scripts.items():
+            data += _write_kv(
+                PSBT_IN_TAP_LEAF_SCRIPT,
+                control_block,
+                script.to_bytes() + bytes([leaf_version]),
+            )
+        for pubkey, (leaf_hashes, fp, path) in psi.tap_bip32_derivs.items():
+            data += _write_kv(
+                PSBT_IN_TAP_BIP32_DERIVATION,
+                pubkey,
+                _serialize_tap_key_origin(leaf_hashes, fp, path),
+            )
+        if psi.tap_internal_key is not None:
+            data += _write_kv_simple(PSBT_IN_TAP_INTERNAL_KEY, psi.tap_internal_key)
+        if psi.tap_merkle_root is not None:
+            data += _write_kv_simple(PSBT_IN_TAP_MERKLE_ROOT, psi.tap_merkle_root)
         if psi.final_scriptsig is not None:
             data += _write_kv_simple(
                 PSBT_IN_FINAL_SCRIPTSIG, psi.final_scriptsig.to_bytes()
@@ -811,13 +1087,24 @@ class PSBT:
                 PSBT_OUT_WITNESS_SCRIPT, pso.witness_script.to_bytes()
             )
         for pubkey, (fp, path) in pso.bip32_derivs.items():
-            value = fp
-            for idx in path:
-                value += struct.pack("<I", idx)
-            data += _write_kv(PSBT_OUT_BIP32_DERIVATION, pubkey, value)
+            data += _write_kv(
+                PSBT_OUT_BIP32_DERIVATION, pubkey, _serialize_key_origin(fp, path)
+            )
         if version == 2:
             data += _write_kv_simple(PSBT_OUT_AMOUNT, struct.pack("<q", pso.amount))
             data += _write_kv_simple(PSBT_OUT_SCRIPT, pso.script.to_bytes())
+        if pso.tap_internal_key is not None:
+            data += _write_kv_simple(PSBT_OUT_TAP_INTERNAL_KEY, pso.tap_internal_key)
+        if pso.tap_tree is not None:
+            data += _write_kv_simple(
+                PSBT_OUT_TAP_TREE, _serialize_tap_tree(pso.tap_tree)
+            )
+        for pubkey, (leaf_hashes, fp, path) in pso.tap_bip32_derivs.items():
+            data += _write_kv(
+                PSBT_OUT_TAP_BIP32_DERIVATION,
+                pubkey,
+                _serialize_tap_key_origin(leaf_hashes, fp, path),
+            )
         for k, v in pso.unknown.items():
             data += encode_varint(len(k)) + k + encode_varint(len(v)) + v
         return data
@@ -1050,11 +1337,9 @@ class PSBT:
             psi.witness_script = Script.from_raw(value_data)
         elif key_type == PSBT_IN_BIP32_DERIVATION:
             pubkey = key_data[1:]
-            fingerprint = value_data[:4]
-            path = []
-            for i in range(4, len(value_data), 4):
-                path.append(struct.unpack("<I", value_data[i : i + 4])[0])
-            psi.bip32_derivs[pubkey] = (fingerprint, path)
+            psi.bip32_derivs[pubkey] = _parse_key_origin(
+                value_data, f"input key type 0x{key_type:02x}"
+            )
         elif key_type == PSBT_IN_FINAL_SCRIPTSIG and len(key_data) == 1:
             psi.final_scriptsig = Script.from_raw(value_data)
         elif key_type == PSBT_IN_FINAL_SCRIPTWITNESS and len(key_data) == 1:
@@ -1084,6 +1369,38 @@ class PSBT:
             locktime = _unpack("<I", value_data, "a required height locktime")
             _check_required_locktimes(None, locktime)
             psi.required_height_locktime = locktime
+        elif key_type == PSBT_IN_TAP_KEY_SIG:
+            _check_length(value_data, (64, 65), "a taproot key path signature")
+            psi.tap_key_sig = value_data
+        elif key_type == PSBT_IN_TAP_SCRIPT_SIG:
+            _check_length(key_data[1:], (64,), "the public key and leaf hash")
+            _check_length(value_data, (64, 65), "a taproot script path signature")
+            pubkey, leaf_hash = key_data[1:33], key_data[33:]
+            psi.tap_script_sigs[(pubkey, leaf_hash)] = value_data
+        elif key_type == PSBT_IN_TAP_LEAF_SCRIPT:
+            control_block = key_data[1:]
+            if len(control_block) < 33 or (len(control_block) - 33) % 32 != 0:
+                raise ValueError(
+                    f"Invalid length {len(control_block)} of a control block: "
+                    "expected 33 and 32 for each hash of the merkle path"
+                )
+            if len(value_data) == 0:
+                raise ValueError("A tapleaf script must have at least a leaf version")
+            # The leaf version comes after the script
+            script, leaf_version = Script.from_raw(value_data[:-1]), value_data[-1]
+            psi.tap_leaf_scripts[control_block] = (script, leaf_version)
+        elif key_type == PSBT_IN_TAP_BIP32_DERIVATION:
+            pubkey = key_data[1:]
+            _check_length(pubkey, (32,), "an x-only public key")
+            psi.tap_bip32_derivs[pubkey] = _parse_tap_key_origin(
+                value_data, f"input key type 0x{key_type:02x}"
+            )
+        elif key_type == PSBT_IN_TAP_INTERNAL_KEY:
+            _check_length(value_data, (32,), "a taproot internal key")
+            psi.tap_internal_key = value_data
+        elif key_type == PSBT_IN_TAP_MERKLE_ROOT:
+            _check_length(value_data, (32,), "a taproot merkle root")
+            psi.tap_merkle_root = value_data
         else:
             psi.unknown[key_data] = value_data
 
@@ -1109,15 +1426,24 @@ class PSBT:
             pso.witness_script = Script.from_raw(value_data)
         elif key_type == PSBT_OUT_BIP32_DERIVATION:
             pubkey = key_data[1:]
-            fingerprint = value_data[:4]
-            path = []
-            for i in range(4, len(value_data), 4):
-                path.append(struct.unpack("<I", value_data[i : i + 4])[0])
-            pso.bip32_derivs[pubkey] = (fingerprint, path)
+            pso.bip32_derivs[pubkey] = _parse_key_origin(
+                value_data, f"output key type 0x{key_type:02x}"
+            )
         elif key_type == PSBT_OUT_AMOUNT:
             pso.amount = _unpack("<q", value_data, "an output amount")
         elif key_type == PSBT_OUT_SCRIPT:
             pso.script = Script.from_raw(value_data)
+        elif key_type == PSBT_OUT_TAP_INTERNAL_KEY:
+            _check_length(value_data, (32,), "a taproot internal key")
+            pso.tap_internal_key = value_data
+        elif key_type == PSBT_OUT_TAP_TREE:
+            pso.tap_tree = _parse_tap_tree(value_data)
+        elif key_type == PSBT_OUT_TAP_BIP32_DERIVATION:
+            pubkey = key_data[1:]
+            _check_length(pubkey, (32,), "an x-only public key")
+            pso.tap_bip32_derivs[pubkey] = _parse_tap_key_origin(
+                value_data, f"output key type 0x{key_type:02x}"
+            )
         else:
             pso.unknown[key_data] = value_data
 
@@ -1148,11 +1474,16 @@ class PSBT:
         sighash_type: Optional[int] = None,
         bip32_derivs: Optional[dict[bytes, tuple[bytes, list[int]]]] = None,
         sequence: Optional[Union[int, bytes]] = None,
+        tap_bip32_derivs: Optional[
+            dict[bytes, tuple[list[bytes], bytes, list[int]]]
+        ] = None,
     ):
         """Add UTXO and script metadata for an input.
 
         The sequence number of the input can only be set in version 2. It is an
         integer or bytes as in TxInput, e.g. from Sequence.for_input_sequence.
+
+        For the keys and scripts of a taproot input see update_taproot_input.
         """
         psi = self.inputs[index]
         if sequence is not None:
@@ -1181,6 +1512,51 @@ class PSBT:
             psi.sighash_type = sighash_type
         if bip32_derivs is not None:
             psi.bip32_derivs.update(bip32_derivs)
+        if tap_bip32_derivs is not None:
+            psi.tap_bip32_derivs.update(tap_bip32_derivs)
+
+    def update_taproot_input(
+        self,
+        index: int,
+        internal_key: PublicKey,
+        scripts: Optional[Union[Script, list]] = None,
+    ):
+        """Add what is needed to spend a taproot input.
+
+        The key path needs the internal key and the merkle root of the scripts.
+        The script path needs a script and the control block that proves that it
+        is one of them, so add these for every script.
+
+        Parameters
+        ----------
+        index : int
+            The index of the input.
+        internal_key : PublicKey
+            The public key that the address was created from.
+        scripts : Script or list
+            The scripts that the address was created from, as they were given to
+            PublicKey.get_taproot_address.
+
+        Raises
+        ------
+        ValueError
+            If the input spends an output with other keys or scripts.
+        """
+        psi = self.inputs[index]
+        output_key, is_odd = internal_key.to_taproot_hex(scripts)
+        # Without the UTXO this is checked later, by the Signer
+        script_pubkey = self._get_script_pubkey(index)
+        if script_pubkey is not None:
+            _check_taproot_output(script_pubkey, h_to_b(output_key), f"input {index}")
+
+        psi.tap_internal_key = h_to_b(internal_key.to_x_only_hex())
+        psi.tap_merkle_root = None
+        psi.tap_leaf_scripts = {}
+        if scripts:
+            psi.tap_merkle_root = get_tag_hashed_merkle_root(scripts)
+            for i, (_, leaf_version, script) in enumerate(_get_tap_tree(scripts)):
+                control_block = ControlBlock(internal_key, scripts, i, is_odd)
+                psi.tap_leaf_scripts[control_block.to_bytes()] = (script, leaf_version)
 
     def update_output(
         self,
@@ -1188,8 +1564,14 @@ class PSBT:
         redeem_script: Optional[Script] = None,
         witness_script: Optional[Script] = None,
         bip32_derivs: Optional[dict[bytes, tuple[bytes, list[int]]]] = None,
+        tap_bip32_derivs: Optional[
+            dict[bytes, tuple[list[bytes], bytes, list[int]]]
+        ] = None,
     ):
-        """Add script metadata for an output."""
+        """Add script metadata for an output.
+
+        For the keys and scripts of a taproot output see update_taproot_output.
+        """
         pso = self.outputs[index]
         if redeem_script is not None:
             pso.redeem_script = redeem_script
@@ -1197,13 +1579,55 @@ class PSBT:
             pso.witness_script = witness_script
         if bip32_derivs is not None:
             pso.bip32_derivs.update(bip32_derivs)
+        if tap_bip32_derivs is not None:
+            pso.tap_bip32_derivs.update(tap_bip32_derivs)
+
+    def update_taproot_output(
+        self,
+        index: int,
+        internal_key: PublicKey,
+        scripts: Optional[Union[Script, list]] = None,
+    ):
+        """Add what a taproot output commits to.
+
+        The output only shows a tweaked key. With the internal key and the
+        scripts a Signer can check what it pays to, e.g. that it is its change.
+
+        Parameters
+        ----------
+        index : int
+            The index of the output.
+        internal_key : PublicKey
+            The public key that the address was created from.
+        scripts : Script or list
+            The scripts that the address was created from, as they were given to
+            PublicKey.get_taproot_address.
+
+        Raises
+        ------
+        ValueError
+            If the output has other keys or scripts.
+        """
+        pso = self.outputs[index]
+        output_key, _ = internal_key.to_taproot_hex(scripts)
+        script_pubkey = self.tx.outputs[index].script_pubkey
+        _check_taproot_output(script_pubkey, h_to_b(output_key), f"output {index}")
+
+        pso.tap_internal_key = h_to_b(internal_key.to_x_only_hex())
+        pso.tap_tree = _get_tap_tree(scripts) if scripts else None
 
     # ------------------------------------------------------------------
     # Signer
     # ------------------------------------------------------------------
 
-    def sign_input(self, input_index: int, private_key, sighash: int = SIGHASH_ALL) -> bool:
+    def sign_input(
+        self, input_index: int, private_key, sighash: Optional[int] = None
+    ) -> bool:
         """Sign a PSBT input using the library's signing methods.
+
+        A taproot input is signed for the key path, if private_key is for the
+        internal key. Otherwise it is signed for all the scripts that have its
+        public key.
 
         Parameters
         ----------
@@ -1212,9 +1636,10 @@ class PSBT:
         private_key : PrivateKey
             The private key to sign with.
         sighash : int
-            Sighash type (default SIGHASH_ALL). If the input has a
-            PSBT_IN_SIGHASH_TYPE, it must be the same. Otherwise, any type other
-            than SIGHASH_ALL is added to the input.
+            Sighash type (default SIGHASH_ALL, or TAPROOT_SIGHASH_ALL for a
+            taproot input). If the input has a PSBT_IN_SIGHASH_TYPE, it must be
+            the same. Otherwise, any type other than the default is added to the
+            input.
 
         Returns
         -------
@@ -1239,6 +1664,15 @@ class PSBT:
                 "Provide non_witness_utxo or witness_utxo."
             )
 
+        # Taproot has its own default type, which signs the same as SIGHASH_ALL
+        # but with a signature that is one byte smaller
+        is_taproot = _is_p2tr(script_pubkey)
+        default_sighash = TAPROOT_SIGHASH_ALL if is_taproot else SIGHASH_ALL
+        # TAPROOT_SIGHASH_ALL doesn't exist for the other inputs, where it also
+        # means the default. So, it can sign all the inputs of a transaction.
+        if sighash is None or sighash == TAPROOT_SIGHASH_ALL:
+            sighash = default_sighash
+
         # BIP-174: signatures for this input must use the sighash type in the
         # PSBT, so never sign with another one (as Bitcoin Core does)
         if psi.sighash_type is not None and psi.sighash_type != sighash:
@@ -1259,6 +1693,13 @@ class PSBT:
                     f"Input {input_index} does not use segwit, so it requires "
                     "non_witness_utxo and not only witness_utxo"
                 )
+
+        if is_taproot:
+            self._sign_taproot_input(input_index, private_key, sighash)
+            if sighash != default_sighash:
+                psi.sighash_type = sighash
+            self._update_tx_modifiable(sighash)
+            return True
 
         # The script that checks the signature
         script = script_pubkey
@@ -1357,7 +1798,7 @@ class PSBT:
             psi.partial_sigs[pubkey_bytes] = h_to_b(sig_hex)
             # Finalizers, e.g. Bitcoin Core, expect SIGHASH_ALL signatures unless
             # the PSBT has another sighash type
-            if sighash != SIGHASH_ALL:
+            if sighash != default_sighash:
                 psi.sighash_type = sighash
             self._update_tx_modifiable(sighash)
             return True
@@ -1365,13 +1806,129 @@ class PSBT:
 
     def _check_sighash_types(self, input_index: int, sighash: int) -> None:
         """Check that all the signatures of an input use the given sighash type."""
-        for sig in self.inputs[input_index].partial_sigs.values():
-            # The sighash type is the last byte of a signature
-            if not sig or sig[-1] != sighash:
-                raise ValueError(
-                    f"A signature of input {input_index} does not use the "
-                    f"sighash type {sighash:#x}"
+        psi = self.inputs[input_index]
+        # The sighash type is the last byte of a signature
+        used = [sig[-1] if sig else None for sig in psi.partial_sigs.values()]
+        # but a taproot signature doesn't always have it
+        used += [_get_taproot_sighash(sig) for sig in psi.tap_script_sigs.values()]
+        if psi.tap_key_sig is not None:
+            used.append(_get_taproot_sighash(psi.tap_key_sig))
+
+        if any(sig_sighash != sighash for sig_sighash in used):
+            raise ValueError(
+                f"A signature of input {input_index} does not use the "
+                f"sighash type {sighash:#x}"
+            )
+
+    def _sign_taproot_input(self, input_index: int, private_key, sighash: int) -> None:
+        """Sign a taproot input for the key path or else for the script path."""
+        psi = self.inputs[input_index]
+        tx = self.tx
+        script_pubkeys, amounts = self._get_spent_outputs(input_index, sighash)
+        output_key = script_pubkeys[input_index].script[1]
+        pubkey = private_key.get_public_key()
+        x_only_pubkey = h_to_b(pubkey.to_x_only_hex())
+
+        # Key path: the output key is the internal key tweaked with the merkle
+        # root of the scripts, so the private key needs the same tweak. If the
+        # PSBT doesn't have the internal key, see if it is this one.
+        if psi.tap_internal_key in (x_only_pubkey, None):
+            merkle_root = psi.tap_merkle_root or b""
+            if pubkey.to_taproot_hex(merkle_root)[0] == output_key:
+                sig_hex = private_key.sign_taproot_input(
+                    tx,
+                    input_index,
+                    script_pubkeys,
+                    amounts,
+                    tapleaf_scripts=merkle_root,
+                    sighash=sighash,
                 )
+                psi.tap_key_sig = h_to_b(sig_hex)
+                return
+            if psi.tap_internal_key is not None:
+                raise ValueError(
+                    f"The internal key and the merkle root of input {input_index} "
+                    "do not match its scriptPubKey"
+                )
+
+        # The output key can also be used as it is, e.g. if the private key was
+        # already tweaked
+        if x_only_pubkey == h_to_b(output_key):
+            sig_hex = private_key.sign_taproot_input(
+                tx, input_index, script_pubkeys, amounts, sighash=sighash, tweak=False
+            )
+            psi.tap_key_sig = h_to_b(sig_hex)
+            return
+
+        # Script path: the keys in the scripts are not tweaked. A signature
+        # commits to the hash of its leaf, so each script needs its own.
+        signed = False
+        for _, script, leaf_hash in self._get_tapscripts(input_index):
+            if _has_pubkey(script, x_only_pubkey):
+                sig_hex = private_key.sign_taproot_input(
+                    tx,
+                    input_index,
+                    script_pubkeys,
+                    amounts,
+                    script_path=True,
+                    tapleaf_script=script,
+                    sighash=sighash,
+                )
+                psi.tap_script_sigs[(x_only_pubkey, leaf_hash)] = h_to_b(sig_hex)
+                signed = True
+        if not signed:
+            raise ValueError(
+                f"Taproot input {input_index} does not have the public key "
+                f"{b_to_h(x_only_pubkey)} as its internal key or in its scripts"
+            )
+
+    def _get_spent_outputs(
+        self, input_index: int, sighash: int
+    ) -> tuple[list[Script], list[int]]:
+        """Get the scriptPubKeys and the amounts that a taproot signature needs.
+
+        BIP-341: it commits to those of all the inputs, so that nobody can lie to
+        the Signer about them. With ANYONECANPAY it is only about its own input.
+        """
+        script_pubkeys = []
+        amounts = []
+        for i in range(len(self.inputs)):
+            script_pubkey = self._get_script_pubkey(i)
+            if script_pubkey is not None:
+                script_pubkeys.append(script_pubkey)
+                amounts.append(self._get_witness_amount(i))
+            elif sighash & SIGHASH_ANYONECANPAY:
+                # Nothing uses it, but the rest must keep their positions
+                script_pubkeys.append(Script([]))
+                amounts.append(0)
+            else:
+                raise ValueError(
+                    f"To sign taproot input {input_index} the UTXOs of all inputs "
+                    f"are required, but input {i} has none"
+                )
+        return script_pubkeys, amounts
+
+    def _get_tapscripts(self, input_index: int) -> list[tuple[bytes, Script, bytes]]:
+        """Get the control block, script and leaf hash of the input's tapscripts."""
+        script_pubkey = self._get_script_pubkey(input_index)
+        tapscripts = []
+        for control_block, (script, version) in self.inputs[
+            input_index
+        ].tap_leaf_scripts.items():
+            # Only tapscripts (BIP-342) have rules, the other versions are for
+            # future upgrades
+            if version != LEAF_VERSION_TAPSCRIPT:
+                continue
+            # Never sign a script that the output doesn't have
+            output_key, is_odd = _get_control_block_output(control_block, script)
+            _check_taproot_output(script_pubkey, output_key, f"input {input_index}")
+            if control_block[0] != version + is_odd:
+                raise ValueError(
+                    f"Invalid first byte {control_block[0]:#x} in a control block "
+                    f"of input {input_index}: expected {version + is_odd:#x}"
+                )
+            tapscripts.append((control_block, script, tapleaf_tagged_hash(script)))
+        return tapscripts
 
     def _update_tx_modifiable(self, sighash: int) -> None:
         """Update what can still be added, after signing with a sighash type.
@@ -1489,6 +2046,15 @@ class PSBT:
             if src.witness_script is not None:
                 dst.witness_script = src.witness_script
             dst.bip32_derivs.update(src.bip32_derivs)
+            if src.tap_key_sig is not None:
+                dst.tap_key_sig = src.tap_key_sig
+            dst.tap_script_sigs.update(src.tap_script_sigs)
+            dst.tap_leaf_scripts.update(src.tap_leaf_scripts)
+            dst.tap_bip32_derivs.update(src.tap_bip32_derivs)
+            if src.tap_internal_key is not None:
+                dst.tap_internal_key = src.tap_internal_key
+            if src.tap_merkle_root is not None:
+                dst.tap_merkle_root = src.tap_merkle_root
             if src.final_scriptsig is not None:
                 dst.final_scriptsig = src.final_scriptsig
             if src.final_scriptwitness is not None:
@@ -1501,6 +2067,11 @@ class PSBT:
             if src.witness_script is not None:
                 dst.witness_script = src.witness_script
             dst.bip32_derivs.update(src.bip32_derivs)
+            if src.tap_internal_key is not None:
+                dst.tap_internal_key = src.tap_internal_key
+            if src.tap_tree is not None:
+                dst.tap_tree = src.tap_tree
+            dst.tap_bip32_derivs.update(src.tap_bip32_derivs)
             dst.unknown.update(src.unknown)
 
     def _combine_v2_fields(self, first: "PSBT", second: "PSBT") -> None:
@@ -1588,6 +2159,8 @@ class PSBT:
                 self._finalize_p2sh_legacy(psi)
         elif _is_p2wsh(script_pubkey):
             self._finalize_p2wsh(psi)
+        elif _is_p2tr(script_pubkey):
+            self._finalize_p2tr(input_index)
         else:
             raise ValueError("Unsupported script type for finalization")
 
@@ -1598,6 +2171,12 @@ class PSBT:
         psi.redeem_script = None
         psi.witness_script = None
         psi.bip32_derivs = {}
+        psi.tap_key_sig = None
+        psi.tap_script_sigs = {}
+        psi.tap_leaf_scripts = {}
+        psi.tap_bip32_derivs = {}
+        psi.tap_internal_key = None
+        psi.tap_merkle_root = None
 
     def finalize(self):
         """Finalize all inputs."""
@@ -1684,6 +2263,62 @@ class PSBT:
                 )
         else:
             raise ValueError("Cannot finalize P2SH input: unsupported script pattern")
+
+    def _finalize_p2tr(self, input_index: int):
+        psi = self.inputs[input_index]
+        sigs = list(psi.tap_script_sigs.values())
+        if psi.tap_key_sig is not None:
+            sigs.append(psi.tap_key_sig)
+        if any(_get_taproot_sighash(sig) is None for sig in sigs):
+            raise ValueError(
+                f"A signature of input {input_index} is not a valid taproot signature"
+            )
+
+        # The key path is always the smallest and it doesn't reveal the scripts
+        if psi.tap_key_sig is not None:
+            psi.final_scriptwitness = [psi.tap_key_sig]
+            return
+
+        # Script path: the witness has what the script needs, the script and its
+        # control block. If several scripts are complete, use the smallest one.
+        witnesses = []
+        for control_block, script, leaf_hash in self._get_tapscripts(input_index):
+            stack = self._satisfy_tapscript(psi, script, leaf_hash)
+            if stack is not None:
+                witnesses.append(stack + [script.to_bytes(), control_block])
+        if not witnesses:
+            raise ValueError(
+                "P2TR finalization requires a key path signature or enough "
+                "signatures for one of the scripts, where it only supports "
+                "<key> OP_CHECKSIG and multisig with OP_CHECKSIGADD"
+            )
+        psi.final_scriptwitness = min(
+            witnesses, key=lambda witness: sum(len(item) for item in witness)
+        )
+
+    @staticmethod
+    def _satisfy_tapscript(
+        psi: PSBTInput, script: Script, leaf_hash: bytes
+    ) -> Optional[list[bytes]]:
+        """Get the witness elements that a tapscript needs, None if not possible."""
+        ms = _parse_tapscript_multisig(script)
+        if ms is None:
+            return None
+        m, script_pubkeys = ms
+        sigs = []
+        for pubkey in script_pubkeys:
+            sig = psi.tap_script_sigs.get((h_to_b(pubkey), leaf_hash))
+            # Every key needs an element and it is empty if it doesn't sign.
+            # Exactly m must sign, so leave out any extra signature.
+            if sig is None or m == 0:
+                sigs.append(b"")
+            else:
+                sigs.append(sig)
+                m -= 1
+        if m > 0:
+            return None
+        # The first key takes the top element of the stack, i.e. the last one
+        return sigs[::-1]
 
     # ------------------------------------------------------------------
     # Extractor

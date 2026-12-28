@@ -3,7 +3,7 @@ python-bitcoin-utils
 
 This is a bitcoin library that provides tools/utilities to interact with the Bitcoin network. One of the primary goals of the library is to explain the low-level details of Bitcoin. The code is easy to read and properly documented explaining in detail all the thorny aspects of the implementation. It is a low-level library which assumes some high-level understanding of how Bitcoin works. In the future this might change.
 
-The library (v0.8.8) currently supports private/public keys, all type of addresses and creation of any transaction, incl. segwit and taproot, with all SIGHASH types. All script op codes are included. Block parsing is also handled so you can read raw blocks directly. Partially Signed Bitcoin Transactions (PSBT) are supported in both version 0 (BIP-174) and version 2 (BIP-370), which allows several parties to build a transaction together. A small fixed-key output descriptor module is also included for converting common descriptors such as ``wpkh(KEY)``, ``sh(wpkh(KEY))``, ``wsh(multi(...))``, ``tr(KEY)``, ``addr(ADDRESS)`` and ``raw(HEX)`` into scripts and addresses. Extra functionality will be added continuously and the documentation will be improved as the work progresses.
+The library (v0.8.8) currently supports private/public keys, all type of addresses and creation of any transaction, incl. segwit and taproot, with all SIGHASH types. All script op codes are included. Block parsing is also handled so you can read raw blocks directly. Partially Signed Bitcoin Transactions (PSBT) are supported in both version 0 (BIP-174) and version 2 (BIP-370), which allows several parties to build a transaction together, including taproot inputs with key path and script path spending (BIP-371). A small fixed-key output descriptor module is also included for converting common descriptors such as ``wpkh(KEY)``, ``sh(wpkh(KEY))``, ``wsh(multi(...))``, ``tr(KEY)``, ``addr(ADDRESS)`` and ``raw(HEX)`` into scripts and addresses. Extra functionality will be added continuously and the documentation will be improved as the work progresses.
 
 The API documentation can be build with Sphinx but is also available as a PDF for convenience. One can currently use the library for experimenting and learning the inner workings of Bitcoin. It is not meant for production yet and parts of the API might be updated with new versions.
 
@@ -158,13 +158,16 @@ https://github.com/aaron-recompile/python-bitcoin-utils/blob/taproot-4leaf-examp
 Partially Signed Bitcoin Transactions (PSBT)
 --------------------------------------------
 
-Both versions of PSBT are supported. A version 0 PSBT (BIP-174) contains the complete unsigned transaction. A version 2 PSBT (BIP-370) contains the parts of the transaction, so inputs and outputs can still be added after it is created. The ``bitcoinutils.psbt`` module can create, update, sign, combine, finalize and extract both, and convert one to the other.
+Both versions of PSBT are supported. A version 0 PSBT (BIP-174) contains the complete unsigned transaction. A version 2 PSBT (BIP-370) contains the parts of the transaction, so inputs and outputs can still be added after it is created. The ``bitcoinutils.psbt`` module can create, update, sign, combine, finalize and extract both, and convert one to the other. Both can also have the fields for taproot (BIP-371): the internal key, the scripts with their control blocks and the Schnorr signatures.
 
 Multisig (2-of-3) example with PSBT to transfer intermediate tx states
 https://github.com/karask/python-bitcoin-utils/blob/master/examples/psbt/ - folder explains workflow and script usage
 
 Two participants build a transaction together with PSBT version 2
 https://github.com/karask/python-bitcoin-utils/blob/master/examples/psbt/psbt_v2_two_participants.py - each one adds their own input and signs it. It needs no node.
+
+Spend from a taproot address with PSBT, using the key path or a script
+https://github.com/karask/python-bitcoin-utils/blob/master/examples/psbt/psbt_taproot_key_and_script_path.py - one signer for the key path or 2-of-3 multisig for the script path. It needs no node.
 
 Output Descriptors
 ------------------
