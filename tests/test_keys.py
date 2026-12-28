@@ -160,6 +160,14 @@ class TestPublicKeys(unittest.TestCase):
         xonly = PublicKey(self.public_key_xonly)
         self.assertEqual(xonly.to_bytes(), self.public_key_xonly_bytes)
 
+    def test_pubkey_x_not_on_curve(self):
+        # BIP-340 test vector 5 uses this x as a key that is not on the curve
+        x = "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34"
+        for key in ("02" + x, "03" + x, x):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    PublicKey(key)
+
     def test_pubkey_uncompressed(self):
         pub = PublicKey(self.public_key_hex)
         self.assertEqual(pub.to_hex(compressed=False), self.public_key_hex)
