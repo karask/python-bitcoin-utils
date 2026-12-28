@@ -286,7 +286,10 @@ class Descriptor:
         )
 
     def _address_script_pub_key(self) -> Script:
-        address = self.to_address()
+        try:
+            address = self.to_address()
+        except _FutureWitnessProgram as future:
+            return future.script
         return address.to_script_pub_key()
 
 
@@ -404,7 +407,10 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
     if name == "addr":
         if len(raw_args) != 1 or not isinstance(raw_args[0], str):
             raise DescriptorError("addr() expects exactly one address")
-        _parse_address(raw_args[0])
+        try:
+            _parse_address(raw_args[0])
+        except _FutureWitnessProgram:
+            pass
         return Descriptor(name, (raw_args[0],))
 
     if name == "raw":
@@ -490,7 +496,16 @@ def _parse_address(address: str) -> Address | SegwitAddress:
         return _p2wsh_from_witness_program(witness_hex)
     if witness_version == 1 and len(witness_program) == 32:
         return P2trAddress(witness_program=witness_hex)
-    raise DescriptorError("addr() contains an unsupported witness program")
+    raise _FutureWitnessProgram(witness_version, witness_hex)
+
+
+class _FutureWitnessProgram(DescriptorError):
+    """A valid address of a witness version or length with no address class
+    here, such as the witness v2 to v16 outputs that Bitcoin Core accepts."""
+
+    def __init__(self, version: int, program: str) -> None:
+        super().__init__(f"addr() has no address class for witness version {version}")
+        self.script = Script([f"OP_{version}", program])
 
 
 def _p2wsh_from_witness_program(witness_program: str) -> P2wshAddress:
