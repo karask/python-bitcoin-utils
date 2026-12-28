@@ -9,6 +9,7 @@
 # modified, propagated, or distributed except according to the terms contained
 # in the LICENSE file.
 
+import hashlib
 import unittest
 
 from bitcoinutils.descriptors import (
@@ -18,7 +19,7 @@ from bitcoinutils.descriptors import (
     descriptor_checksum,
     parse_descriptor,
 )
-from bitcoinutils.keys import P2pkhAddress, P2shAddress, P2wpkhAddress, P2wshAddress
+from bitcoinutils.keys import PrivateKey, P2pkhAddress, P2shAddress, P2wpkhAddress, P2wshAddress
 from bitcoinutils.script import Script
 from bitcoinutils.setup import setup
 
@@ -192,6 +193,32 @@ class TestDescriptors(unittest.TestCase):
         sh_wsh = parse_descriptor(f"sh(wsh(multi(2,{PUB1},{PUB2},{PUB3})))")
         expected = P2shAddress(script=inner.to_p2wsh_script_pub_key())
         self.assertEqual(sh_wsh.to_address().to_string(), expected.to_string())
+
+    def test_wsh_multisig_with_up_to_20_keys(self):
+        # Bitcoin Core accepts up to 20 keys (MAX_PUBKEYS_PER_MULTISIG); the
+        # counts 17 to 20 are pushed as numbers, not as OP_N
+        keys = [
+            PrivateKey(secret_exponent=i + 1).get_public_key().to_hex()
+            for i in range(21)
+        ]
+        witness_script = (
+            "0114"
+            + "".join("21" + key for key in keys[:20])
+            + "0114"
+            + "ae"
+        )
+        expected = "0020" + hashlib.sha256(bytes.fromhex(witness_script)).hexdigest()
+        desc = parse_descriptor(f"wsh(multi(20,{','.join(keys[:20])}))")
+        self.assertEqual(desc.to_script_pub_key().to_hex(), expected)
+
+        desc = parse_descriptor(f"wsh(sortedmulti(17,{','.join(keys[:17])}))")
+        self.assertEqual(desc.to_script_pub_key().get_script()[0], "OP_0")
+
+        with self.assertRaises(DescriptorError):
+            parse_descriptor(f"wsh(multi(1,{','.join(keys)}))")
+        # 17 keys do not fit in a 520 byte P2SH redeem script
+        with self.assertRaises(DescriptorError):
+            parse_descriptor(f"sh(multi(1,{','.join(keys[:17])}))")
 
     def test_tr_descriptor(self):
         desc = parse_descriptor(f"tr({PUB1})")

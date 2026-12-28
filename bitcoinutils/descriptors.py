@@ -168,6 +168,12 @@ class _Key:
         return self.hex if len(self.hex) == 130 else self.compressed_hex()
 
 
+def _multisig_count(count: int) -> str | int:
+    # OP_1 to OP_16 for small counts; 17 to 20 are pushed as numbers, like
+    # Bitcoin Core's GetScriptForMultisig
+    return f"OP_{count}" if count <= 16 else count
+
+
 @dataclass(frozen=True)
 class Descriptor:
     """Parsed fixed-key output descriptor."""
@@ -280,9 +286,9 @@ class Descriptor:
         if self.name == "sortedmulti":
             keys.sort(key=lambda key: key.legacy_hex())  # type: ignore[union-attr]
         return Script(
-            [f"OP_{threshold}"]
+            [_multisig_count(threshold)]
             + [key.legacy_hex() for key in keys]  # type: ignore[union-attr]
-            + [f"OP_{len(keys)}", "OP_CHECKMULTISIG"]
+            + [_multisig_count(len(keys)), "OP_CHECKMULTISIG"]
         )
 
     def _address_script_pub_key(self) -> Script:
@@ -392,8 +398,10 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
             raise DescriptorError(f"{name}() expects threshold and public keys")
         threshold = int(str(raw_args[0]))
         key_args = raw_args[1:]
-        if not 1 <= threshold <= len(key_args) <= 16:
-            raise DescriptorError("Multisig threshold must satisfy 1 <= k <= n <= 16")
+        # like Bitcoin Core, up to 20 keys (MAX_PUBKEYS_PER_MULTISIG); bare and
+        # sh() multisig are limited further in _validate_descriptor
+        if not 1 <= threshold <= len(key_args) <= 20:
+            raise DescriptorError("Multisig threshold must satisfy 1 <= k <= n <= 20")
         if not all(isinstance(arg, str) for arg in key_args):
             raise DescriptorError(f"{name}() accepts only public key arguments")
         keys = tuple(_Key.parse(arg) for arg in key_args)  # type: ignore[arg-type]
