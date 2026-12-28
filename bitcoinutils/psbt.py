@@ -1653,8 +1653,7 @@ class PSBT:
             the public key of private_key.
         """
         psi = self.inputs[input_index]
-        pubkey_hex = private_key.get_public_key().to_hex(compressed=True)
-        pubkey_bytes = h_to_b(pubkey_hex)
+        pubkey_bytes = h_to_b(private_key.get_public_key().to_hex(compressed=True))
 
         # Determine the script type and sign accordingly
         script_pubkey = self._get_script_pubkey(input_index)
@@ -1706,6 +1705,7 @@ class PSBT:
         sig_hex = None
 
         if _is_p2pkh(script_pubkey):
+            pubkey_bytes = self._get_legacy_pubkey(private_key, script_pubkey)
             sig_hex = private_key.sign_input(self.tx, input_index, script_pubkey, sighash)
 
         elif _is_p2wpkh(script_pubkey):
@@ -1756,6 +1756,7 @@ class PSBT:
                 )
             else:
                 # Legacy P2SH
+                pubkey_bytes = self._get_legacy_pubkey(private_key, redeem)
                 sig_hex = private_key.sign_input(
                     self.tx, input_index, redeem, sighash
                 )
@@ -1997,6 +1998,21 @@ class PSBT:
             txin = self.tx.inputs[input_index]
             return psi.non_witness_utxo.outputs[txin.txout_index].amount
         raise ValueError(f"No UTXO data for input {input_index}")
+
+    @staticmethod
+    def _get_legacy_pubkey(private_key, script: Script) -> bytes:
+        """Get the signer's public key in the form the script commits to.
+
+        Legacy scripts can use an uncompressed key, or its hash. The key of a
+        partial signature has to be that one or the script will not accept it.
+        """
+        public_key = private_key.get_public_key()
+        uncompressed = h_to_b(public_key.to_hex(compressed=False))
+        uncompressed_hash = h_to_b(public_key.to_hash160(compressed=False))
+        script_bytes = script.to_bytes()
+        if uncompressed in script_bytes or uncompressed_hash in script_bytes:
+            return uncompressed
+        return h_to_b(public_key.to_hex(compressed=True))
 
     @staticmethod
     def _p2wpkh_to_p2pkh_script(wpkh_script: Script) -> Script:

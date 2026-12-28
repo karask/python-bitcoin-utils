@@ -264,6 +264,67 @@ class TestPSBTSignP2PKH(unittest.TestCase):
         self.assertEqual(psbt_hex, direct_hex)
 
 
+class TestPSBTSignUncompressedKey(unittest.TestCase):
+    """Test legacy inputs whose script uses an uncompressed public key."""
+
+    def setUp(self):
+        setup("testnet")
+        # the private keys 1 and 2
+        self.sk = PrivateKey(secret_exponent=1)
+        self.sk2 = PrivateKey(secret_exponent=2)
+        self.pub = self.sk.get_public_key().to_hex(compressed=False)
+        self.pub2 = self.sk2.get_public_key().to_hex(compressed=True)
+
+    def _create_psbt(self, script_pubkey):
+        prev_tx = Transaction(
+            [TxInput("ab" * 32, 0)], [TxOutput(to_satoshis(0.1), script_pubkey)]
+        )
+        tx = Transaction(
+            [TxInput(prev_tx.get_txid(), 0)],
+            [TxOutput(to_satoshis(0.09), Script(["OP_1"]))],
+        )
+        psbt = PSBT(tx)
+        psbt.update_input(0, non_witness_utxo=prev_tx)
+        return psbt
+
+    def test_p2pkh_uncompressed(self):
+        # hash160 of the uncompressed public key of private key 1, i.e. of the
+        # address 1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm
+        script_pubkey = Script(
+            [
+                "OP_DUP",
+                "OP_HASH160",
+                "91b24bf9f5288532960ac687abb035127b1d28a5",
+                "OP_EQUALVERIFY",
+                "OP_CHECKSIG",
+            ]
+        )
+        psbt = self._create_psbt(script_pubkey)
+        psbt.sign_input(0, self.sk)
+        self.assertEqual(list(psbt.inputs[0].partial_sigs), [h_to_b(self.pub)])
+
+        psbt.finalize()
+        sig = self.sk.sign_input(psbt.tx, 0, script_pubkey)
+        final_tx = psbt.extract_transaction()
+        self.assertEqual(final_tx.inputs[0].script_sig.script, [sig, self.pub])
+
+    def test_p2sh_multisig_with_uncompressed_key(self):
+        redeem = Script(["OP_2", self.pub, self.pub2, "OP_2", "OP_CHECKMULTISIG"])
+        psbt = self._create_psbt(redeem.to_p2sh_script_pub_key())
+        psbt.update_input(0, redeem_script=redeem)
+        psbt.sign_input(0, self.sk)
+        psbt.sign_input(0, self.sk2)
+
+        psbt.finalize()
+        sig = self.sk.sign_input(psbt.tx, 0, redeem)
+        sig2 = self.sk2.sign_input(psbt.tx, 0, redeem)
+        final_tx = psbt.extract_transaction()
+        self.assertEqual(
+            final_tx.inputs[0].script_sig.script,
+            ["OP_0", sig, sig2, redeem.to_hex()],
+        )
+
+
 class TestPSBTNonWitnessUTXO(unittest.TestCase):
     """A non-witness UTXO must be the transaction that the input spends."""
 
