@@ -98,10 +98,11 @@ class ControlBlock:
         self.pubkey = pubkey
         self.scripts = scripts
         self.merkle_path = _generate_merkle_path(scripts, index)
+        self.leaf_version = _leaf_version_at(scripts, index)
         self.is_odd = is_odd
 
     def to_bytes(self) -> bytes:
-        leaf_version = bytes([(1 if self.is_odd else 0) + LEAF_VERSION_TAPSCRIPT])
+        leaf_version = bytes([(1 if self.is_odd else 0) + self.leaf_version])
         # x-only public key is required
         pub_key = bytes.fromhex(self.pubkey.to_x_only_hex())
         return leaf_version + pub_key + self.merkle_path
@@ -180,6 +181,7 @@ def get_tag_hashed_merkle_root(
 
     Scripts is a list of list of Scripts describing the merkle tree of scripts to commit
     Example of scripts' list:  [ [A, B], C ]
+    A leaf can also be a (Script, leaf_version) tuple, e.g. [ A, (B, 0xfa) ]
     """
     # empty scripts or empty list
     if not scripts:
@@ -408,20 +410,54 @@ def calculate_tweak(
     return tweak_int
 
 
-def tapleaf_tagged_hash(script: Script) -> bytes:
+def _split_leaf(leaf) -> Tuple[Script, int]:
+    """Returns the script and leaf version of a tree leaf.
+
+    A leaf is a Script (leaf version 0xc0) or a (Script, leaf_version) tuple.
+    """
+    if isinstance(leaf, tuple):
+        script, leaf_version = leaf
+    else:
+        script, leaf_version = leaf, LEAF_VERSION_TAPSCRIPT
+    if not 0 <= leaf_version <= 0xFE or leaf_version % 2 != 0:
+        raise ValueError(f"Invalid tapleaf version: {leaf_version}")
+    return script, leaf_version
+
+
+def _leaf_version_at(scripts, index: int) -> int:
+    """Returns the leaf version of the leaf with that index, in the same depth
+    first order that _generate_merkle_path uses."""
+    leaves: list = []
+
+    def collect(level):
+        if isinstance(level, list):
+            for item in level:
+                collect(item)
+        elif level is not None:
+            leaves.append(level)
+
+    collect(scripts)
+    if 0 <= index < len(leaves):
+        return _split_leaf(leaves[index])[1]
+    return LEAF_VERSION_TAPSCRIPT
+
+
+def tapleaf_tagged_hash(script) -> bytes:
     """Calculates the tagged hash for a tapleaf
-    
+
     Parameters
     ----------
-    script : Script
-        The script to calculate the tagged hash for
-        
+    script : Script | tuple[Script, int]
+        The leaf script, or a (script, leaf_version) tuple for a leaf version
+        other than 0xc0
+
     Returns
     -------
     bytes
         The tagged hash of the tapleaf
     """
-    script_part = bytes([LEAF_VERSION_TAPSCRIPT]) + prepend_compact_size(
+    script, leaf_version = _split_leaf(script)
+    script_part = bytes([leaf_version]) + prepend_compact_size(
         script.to_bytes()
     )
     return tagged_hash(script_part, "TapLeaf")
