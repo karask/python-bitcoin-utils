@@ -49,7 +49,10 @@ def get_scripts(tree):
     if tree is None:
         return None
     if isinstance(tree, dict):
-        return Script.from_raw(tree["script"])
+        script = Script.from_raw(tree["script"])
+        if tree["leafVersion"] != 0xC0:
+            return (script, tree["leafVersion"])
+        return script
     return [get_scripts(tree[0]), get_scripts(tree[1])]
 
 
@@ -72,9 +75,6 @@ class TestBIP341Vectors(unittest.TestCase):
         for i, vector in enumerate(self.vectors["scriptPubKey"]):
             tree = vector["given"]["scriptTree"]
             leaves = get_leaves(tree)
-            # The library only creates tapscripts, which have version 0xc0
-            if any(leaf["leafVersion"] != 0xC0 for leaf in leaves):
-                continue
             tested += 1
             with self.subTest(vector=i):
                 internal_key = PublicKey.from_hex(vector["given"]["internalPubkey"])
@@ -112,10 +112,13 @@ class TestBIP341Vectors(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    [script.to_hex() for _, _, script in pso.tap_tree or []],
-                    [leaf["script"] for leaf in leaves],
+                    [
+                        (script.to_hex(), leaf_version)
+                        for _, leaf_version, script in pso.tap_tree or []
+                    ],
+                    [(leaf["script"], leaf["leafVersion"]) for leaf in leaves],
                 )
-        self.assertEqual(tested, 6)
+        self.assertEqual(tested, 7)
 
     def test_key_path_signatures(self):
         # one transaction with nine inputs. Seven of them are taproot, with and
