@@ -121,7 +121,7 @@ def main():
     )
 
     # we need to provide the leaf_b hash as merkle path
-    control_block = ControlBlock(internal_pub, all_leafs, 0, is_odd=to_address.is_odd())
+    control_block = ControlBlock(internal_pub, all_leafs, 0, is_odd=from_address.is_odd())
 
     tx.witnesses.append(
         TxWitnessInput([sig, tr_script_p2pk_A.to_hex(), control_block.to_hex()])
