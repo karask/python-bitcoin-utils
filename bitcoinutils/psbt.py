@@ -65,6 +65,7 @@ from bitcoinutils.utils import (
     tapleaf_tagged_hash,
     h_to_b,
     b_to_h,
+    _split_leaf,
 )
 
 # PSBT magic bytes
@@ -332,7 +333,8 @@ def _get_tap_tree(scripts, depth: int = 0) -> list[tuple[int, int, Script]]:
     becomes A and B with depth 2, then C with depth 1.
     """
     if not isinstance(scripts, list):
-        return [(depth, LEAF_VERSION_TAPSCRIPT, scripts)]
+        script, leaf_version = _split_leaf(scripts)
+        return [(depth, leaf_version, script)]
     if len(scripts) == 1:
         # There is nothing to hash the script with, so it isn't a branch
         return _get_tap_tree(scripts[0], depth)
