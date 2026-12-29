@@ -340,6 +340,18 @@ class TestDescriptors(unittest.TestCase):
             ).to_script_pub_key(),
         )
 
+    def test_addr_descriptor_accepts_future_witness_versions(self):
+        # tb1 entries of Bitcoin Core's key_io_valid.json
+        for address, script_hex in (
+            ("tb1rgv5m6uvdk3kc7qsuz0c79v88ycr5w4wa", "53104329bd718db46d8f021c13f1e2b0e726"),
+            ("tb1r0ecpfxg2udhtc556gqrpwwhk4sw3f0kc", "53107e7014990ae36ebc529a4006173af6ac"),
+        ):
+            with self.subTest(address=address):
+                desc = parse_descriptor(f"addr({address})")
+                self.assertEqual(desc.to_script_pub_key().to_hex(), script_hex)
+                with self.assertRaises(DescriptorError):
+                    desc.to_address()
+
     def test_addr_descriptor_supports_p2wsh_and_p2tr(self):
         wsh_address = parse_descriptor(
             f"wsh(multi(2,{PUB1},{PUB2},{PUB3}))"
