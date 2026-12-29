@@ -32,7 +32,6 @@ from ecdsa import (  # type: ignore
     ellipticcurve,
 )
 from ecdsa.util import sigencode_string, sigdecode_string, sigencode_der  # type: ignore
-from sympy.ntheory import sqrt_mod  # type: ignore
 
 from bitcoinutils.constants import (
     NETWORK_WIF_PREFIXES,
@@ -80,6 +79,16 @@ _PRIVATE_KEY_SECURITY_WARNING = (
 def _warn_about_private_key_use() -> None:
     if should_warn_about_private_key_use():
         warnings.warn(_PRIVATE_KEY_SECURITY_WARNING, RuntimeWarning, stacklevel=3)
+
+
+def _y_coordinates(x: int) -> List[int]:
+    """Returns the two y values of the curve points with the given x (or none)"""
+    p = Secp256k1Params._p
+    try:
+        y = numbertheory.square_root_mod_prime((x**3 + 7) % p, p)
+    except numbertheory.SquareRootError:
+        return []
+    return [y, p - y]
 
 
 class PrivateKey:
@@ -648,9 +657,7 @@ class PublicKey:
                 x_coord = int(hex_str if taproot else hex_str[2:], 16)
 
                 # y = modulo_square_root( (x**3 + 7) mod p ) -- there will be 2 y values
-                y_values = sqrt_mod(
-                    (x_coord**3 + 7) % Secp256k1Params._p, Secp256k1Params._p, True
-                )
+                y_values = _y_coordinates(x_coord)
 
                 # no square root means no point on the curve has this x
                 if not y_values:
@@ -838,7 +845,7 @@ class PublicKey:
             return False
 
         # get R's y coordinate (y**2 = x**3 + 7)
-        y_values = sqrt_mod((x**3 + 7) % Secp256k1Params._p, Secp256k1Params._p, True)
+        y_values = _y_coordinates(x)
         if not y_values:
             return False
         if (y_values[0] - recid) % 2 == 0:  # type: ignore
