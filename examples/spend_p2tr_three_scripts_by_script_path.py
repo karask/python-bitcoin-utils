@@ -132,7 +132,7 @@ def main():
     )
 
     # we need to provide the merkle path (in bytes)
-    control_block = ControlBlock(internal_pub, all_leafs, 1, is_odd=to_address.is_odd())
+    control_block = ControlBlock(internal_pub, all_leafs, 1, is_odd=from_address.is_odd())
 
     tx.witnesses.append(
         TxWitnessInput([sig, tr_script_p2pk_B.to_hex(), control_block.to_hex()])
