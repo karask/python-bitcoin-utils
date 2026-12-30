@@ -981,6 +981,7 @@ class Transaction:
         script: Optional[Script] = None,
         leaf_ver=LEAF_VERSION_TAPSCRIPT,
         sighash=TAPROOT_SIGHASH_ALL,
+        codesep_pos: int = 0xFFFFFFFF,
     ):
         """Returns the segwit v1 (taproot) transaction's digest for signing.
         https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki
@@ -1013,10 +1014,16 @@ class Transaction:
             The script version. Defaults to ``LEAF_VERSION_TAPSCRIPT``.
         sighash : int
             The signature hash type to create.
+        codesep_pos : int
+            For the script path, the opcode position of the last executed
+            OP_CODESEPARATOR in the script (BIP-342), counting from 0.
+            Defaults to 0xffffffff, which means none was executed.
         """
 
         if script is None:
             script = Script([])
+        if not 0 <= codesep_pos <= 0xFFFFFFFF:
+            raise ValueError("codesep_pos must be between 0 and 0xffffffff")
 
         # BIP-341 only defines these hash types, any other one makes the
         # signature invalid
@@ -1135,10 +1142,9 @@ class Transaction:
             # key version - type of public key used for this signature, currently only 0
             tx_for_signing += bytes([0])
 
-            # code separator position - records position of when the last
-            # OP_CODESEPARATOR was executed; not supported for now, we always
-            # use 0xffffffff
-            tx_for_signing += b"\xff\xff\xff\xff"
+            # code separator position - the opcode position of the last
+            # executed OP_CODESEPARATOR, 0xffffffff if none
+            tx_for_signing += codesep_pos.to_bytes(4, "little")
 
         # tag hash the digest and return
         return tagged_hash(tx_for_signing, "TapSighash")
