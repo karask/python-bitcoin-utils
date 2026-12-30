@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 import unicodedata
-from typing import Optional
+from typing import Optional, Union
 
 from base58check import b58decode  # type: ignore
 
@@ -79,6 +80,36 @@ def _check_mnemonic(mnemonic: str) -> None:
         raise ValueError(
             "Invalid mnemonic checksum: a word is wrong or in the wrong position"
         )
+
+
+def entropy_to_mnemonic(entropy: Union[str, bytes]) -> str:
+    """Return the English BIP-39 mnemonic of some entropy (hex string or bytes).
+
+    The entropy has 16, 20, 24, 28 or 32 bytes, for 12 to 24 words.
+    """
+
+    if isinstance(entropy, str):
+        entropy = h_to_b(entropy)
+    if len(entropy) not in (16, 20, 24, 28, 32):
+        raise ValueError("The entropy has 16, 20, 24, 28 or 32 bytes")
+
+    # the checksum is the first bits of the entropy's SHA-256, 1 for every 32
+    # bits of entropy, and each word stands for 11 bits
+    checksum_length = len(entropy) // 4
+    first_hash_byte = hashlib.sha256(entropy).digest()[0]
+    bits = "".join(f"{byte:08b}" for byte in entropy)
+    bits += f"{first_hash_byte:08b}"[:checksum_length]
+    return " ".join(
+        ENGLISH_WORDS[int(bits[i : i + 11], 2)] for i in range(0, len(bits), 11)
+    )
+
+
+def generate_mnemonic(words: int = 12) -> str:
+    """Return a new random English BIP-39 mnemonic of 12, 15, 18, 21 or 24 words."""
+
+    if words not in (12, 15, 18, 21, 24):
+        raise ValueError("A mnemonic has 12, 15, 18, 21 or 24 words")
+    return entropy_to_mnemonic(secrets.token_bytes(words * 4 // 3))
 
 
 def _mnemonic_to_seed(mnemonic: str, passphrase: str = "") -> bytes:
