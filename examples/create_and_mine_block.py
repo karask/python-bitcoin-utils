@@ -256,11 +256,21 @@ def main():
         "0000000000000000000000000000000000000000000000000000000000000000"
     )
 
+    # The coinbase input must point to output index 0xffffffff of the all zeros
+    # txid, otherwise it is a normal input and the block has no coinbase
+    from_index = 0xFFFFFFFF
+
+    # BIP-34: the scriptSig of the coinbase starts with the height of the block
+    # (an example height with a block subsidy of 3.125 BTC)
+    # the library takes the scriptSig of a coinbase as raw hex
+    block_height = 840001
+    coinbase_script = Script([block_height]).to_hex()
+
     # Constructing the coinbase transaction
     txinp = TxInput(
         txid=from_txid,
-        txout_index=0,
-        script_sig=Script([witness_reserved_value]),
+        txout_index=from_index,
+        script_sig=Script([coinbase_script]),
     )
 
     # Witness stack contains the list of witness data for the transaction
