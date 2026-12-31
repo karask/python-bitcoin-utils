@@ -347,6 +347,7 @@ class PrivateKey:
         tapleaf_scripts: Optional[Union[Script, List[Script], List[List[Script]], bytes]] = None,
         sighash: int = TAPROOT_SIGHASH_ALL,
         tweak: Optional[bool] = None,
+        codesep_pos: int = 0xFFFFFFFF,
     ) -> str:
         _warn_about_private_key_use()
         # the output key is a tweaked key, but the keys in a tapleaf script are
@@ -363,6 +364,7 @@ class PrivateKey:
                 1,
                 script=tapleaf_script,
                 sighash=sighash,
+                codesep_pos=codesep_pos,
             )
         else:
             tx_digest = tx.get_transaction_taproot_digest(
