@@ -102,6 +102,10 @@ PSBT_IN_TAP_LEAF_SCRIPT = 0x15
 PSBT_IN_TAP_BIP32_DERIVATION = 0x16
 PSBT_IN_TAP_INTERNAL_KEY = 0x17
 PSBT_IN_TAP_MERKLE_ROOT = 0x18
+# BIP-373
+PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS = 0x1A
+PSBT_IN_MUSIG2_PUB_NONCE = 0x1B
+PSBT_IN_MUSIG2_PARTIAL_SIG = 0x1C
 
 # Per-output types
 PSBT_OUT_REDEEM_SCRIPT = 0x00
@@ -112,6 +116,8 @@ PSBT_OUT_SCRIPT = 0x04
 PSBT_OUT_TAP_INTERNAL_KEY = 0x05
 PSBT_OUT_TAP_TREE = 0x06
 PSBT_OUT_TAP_BIP32_DERIVATION = 0x07
+# BIP-373
+PSBT_OUT_MUSIG2_PARTICIPANT_PUBKEYS = 0x08
 
 # Flags of PSBT_GLOBAL_TX_MODIFIABLE
 PSBT_INPUTS_MODIFIABLE = 0x01  # inputs can be added
@@ -210,6 +216,38 @@ def _check_length(value: bytes, lengths: tuple[int, ...], context: str) -> None:
         raise ValueError(
             f"Invalid length {len(value)} of {context}: expected {expected}"
         )
+
+
+def _check_musig2_pubkey(pubkey: bytes, context: str) -> None:
+    """Validate a compressed public key of a BIP-373 MuSig2 field."""
+    _check_length(pubkey, (33,), context)
+    try:
+        if pubkey[0] not in (2, 3):
+            raise ValueError
+        PublicKey(b_to_h(pubkey))
+    except Exception:
+        raise ValueError(f"Invalid {context}") from None
+
+
+def _check_musig2_participants(key_data: bytes, value_data: bytes) -> None:
+    """Validate a BIP-373 participant pubkeys field, the aggregate public key
+    in the key and the public keys of the participants in the value."""
+    _check_musig2_pubkey(key_data[1:], "MuSig2 aggregate public key")
+    if len(value_data) == 0 or len(value_data) % 33 != 0:
+        raise ValueError(
+            f"Invalid length {len(value_data)} of MuSig2 participant public keys: "
+            "expected a multiple of 33"
+        )
+    for i in range(0, len(value_data), 33):
+        _check_musig2_pubkey(value_data[i : i + 33], "MuSig2 participant public key")
+
+
+def _check_musig2_signer_key(key_data: bytes, context: str) -> None:
+    """Validate the key of a BIP-373 pubnonce or partial signature field: the
+    participant and aggregate public keys and an optional leaf hash."""
+    _check_length(key_data[1:], (66, 98), f"the key of {context}")
+    _check_musig2_pubkey(key_data[1:34], "MuSig2 participant public key")
+    _check_musig2_pubkey(key_data[34:67], "MuSig2 aggregate public key")
 
 
 def _has_pubkey(script: Script, pubkey: bytes) -> bool:
@@ -1404,6 +1442,16 @@ class PSBT:
             _check_length(value_data, (32,), "a taproot merkle root")
             psi.tap_merkle_root = value_data
         else:
+            # The BIP-373 MuSig2 fields are kept as unknown fields, but they
+            # are checked like Bitcoin Core does
+            if key_type == PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS:
+                _check_musig2_participants(key_data, value_data)
+            elif key_type == PSBT_IN_MUSIG2_PUB_NONCE:
+                _check_musig2_signer_key(key_data, "a MuSig2 public nonce")
+                _check_length(value_data, (66,), "a MuSig2 public nonce")
+            elif key_type == PSBT_IN_MUSIG2_PARTIAL_SIG:
+                _check_musig2_signer_key(key_data, "a MuSig2 partial signature")
+                _check_length(value_data, (32,), "a MuSig2 partial signature")
             psi.unknown[key_data] = value_data
 
     @staticmethod
@@ -1447,6 +1495,9 @@ class PSBT:
                 value_data, f"output key type 0x{key_type:02x}"
             )
         else:
+            # Kept as an unknown field, but checked like Bitcoin Core does
+            if key_type == PSBT_OUT_MUSIG2_PARTICIPANT_PUBKEYS:
+                _check_musig2_participants(key_data, value_data)
             pso.unknown[key_data] = value_data
 
     @classmethod

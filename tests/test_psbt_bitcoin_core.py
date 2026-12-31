@@ -33,11 +33,6 @@ from bitcoinutils.utils import h_to_b, to_satoshis
 
 VECTORS_FILE = os.path.join(os.path.dirname(__file__), "bitcoin_core_rpc_psbt.json")
 
-# Vectors with invalid fields of BIP-373 (MuSig2), which are unknown fields for
-# the library, so it keeps them as they are
-MUSIG2_INVALID_WITH_MSG = set(range(2, 20))
-
-
 def read_maps(psbt_b64):
     """Read the maps of a PSBT without interpreting them.
 
@@ -74,8 +69,6 @@ class TestBitcoinCorePSBTVectors(unittest.TestCase):
 
     def test_invalid_with_message(self):
         for i, (psbt_b64, message) in enumerate(self.vectors["invalid_with_msg"]):
-            if i in MUSIG2_INVALID_WITH_MSG:
-                continue
             with self.subTest(vector=i, message=message):
                 with self.assertRaises(ValueError):
                     PSBT.from_base64(psbt_b64)
