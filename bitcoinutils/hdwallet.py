@@ -13,7 +13,8 @@
 
 This module intentionally implements only the functionality used by
 bitcoinutils: deriving private keys from a mnemonic or an extended private key
-and returning them as :class:`bitcoinutils.keys.PrivateKey` objects.
+and returning them as :class:`bitcoinutils.keys.PrivateKey` objects or as
+extended keys.
 """
 
 from __future__ import annotations
@@ -24,10 +25,12 @@ import secrets
 import unicodedata
 from typing import Optional, Union
 
-from base58check import b58decode  # type: ignore
+from base58check import b58decode, b58encode  # type: ignore
 
 from bitcoinutils.bip39_english import ENGLISH_WORDS
 from bitcoinutils.keys import PrivateKey
+from bitcoinutils.ripemd160 import ripemd160
+from bitcoinutils.setup import get_network
 from bitcoinutils.utils import h_to_b
 
 
@@ -35,6 +38,8 @@ _HARDENED_OFFSET = 0x80000000
 _EXTENDED_KEY_PAYLOAD_LENGTH = 78
 _XPRV_VERSION = bytes.fromhex("0488ade4")
 _TPRV_VERSION = bytes.fromhex("04358394")
+_XPUB_VERSION = bytes.fromhex("0488b21e")
+_TPUB_VERSION = bytes.fromhex("043587cf")
 
 # Order of the secp256k1 generator point.
 _SECP256K1_ORDER = int(
@@ -238,6 +243,19 @@ def _derive_child_private_key(
     return child.to_bytes(32, "big"), digest[32:]
 
 
+def _encode_base58check(payload: bytes) -> str:
+    """Encode with Base58Check."""
+
+    checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    return b58encode(payload + checksum).decode("utf-8")
+
+
+def _public_key_bytes(private_key: bytes) -> bytes:
+    """Return the compressed public key of a private key."""
+
+    return h_to_b(PrivateKey(b=private_key).get_public_key().to_hex(compressed=True))
+
+
 def _derive_path(
     root_private_key: bytes, root_chain_code: bytes, path: str
 ) -> tuple[bytes, bytes]:
@@ -278,6 +296,12 @@ class HDWallet:
         self._root_chain_code: Optional[bytes] = None
         self._private_key: Optional[bytes] = None
         self._chain_code: Optional[bytes] = None
+        # where the root key is in its tree, as an extended key gives it
+        self._root_testnet = get_network() != "mainnet"
+        self._root_depth = 0
+        self._root_parent_fingerprint = b"\x00" * 4
+        self._root_child_number = b"\x00" * 4
+        self._path: list[int] = []
 
         if mnemonic:
             if check_mnemonic:
@@ -296,6 +320,11 @@ class HDWallet:
             self._root_private_key, self._root_chain_code = _parse_xprivate_key(
                 xprivate_key
             )
+            payload = _decode_base58check(xprivate_key)
+            self._root_testnet = payload[:4] == _TPRV_VERSION
+            self._root_depth = payload[4]
+            self._root_parent_fingerprint = payload[5:9]
+            self._root_child_number = payload[9:13]
             self.from_path(path)
 
     @classmethod
@@ -339,6 +368,7 @@ class HDWallet:
         self._private_key, self._chain_code = _derive_path(
             self._root_private_key, self._root_chain_code, path
         )
+        self._path = _parse_path(path)
 
     def get_private_key(self):
         """Return a PrivateKey object used throughout bitcoinutils."""
@@ -346,3 +376,54 @@ class HDWallet:
         if self._private_key is None:
             raise ValueError("No private key has been derived")
         return PrivateKey(b=self._private_key)
+
+    def _extended_key(self, private: bool) -> str:
+        """Serialize the selected key as BIP-32 describes."""
+
+        if self._private_key is None or self._chain_code is None:
+            raise ValueError("No private key has been derived")
+        assert self._root_private_key is not None
+        assert self._root_chain_code is not None
+
+        depth = self._root_depth + len(self._path)
+        if depth > 255:
+            raise ValueError("An extended key has a depth of at most 255")
+        if self._path:
+            parent_private_key = self._root_private_key
+            parent_chain_code = self._root_chain_code
+            for index in self._path[:-1]:
+                parent_private_key, parent_chain_code = _derive_child_private_key(
+                    parent_private_key, parent_chain_code, index
+                )
+            parent_fingerprint = ripemd160(
+                hashlib.sha256(_public_key_bytes(parent_private_key)).digest()
+            )[:4]
+            child_number = self._path[-1].to_bytes(4, "big")
+        else:
+            parent_fingerprint = self._root_parent_fingerprint
+            child_number = self._root_child_number
+
+        if private:
+            version = _TPRV_VERSION if self._root_testnet else _XPRV_VERSION
+            key_data = b"\x00" + self._private_key
+        else:
+            version = _TPUB_VERSION if self._root_testnet else _XPUB_VERSION
+            key_data = _public_key_bytes(self._private_key)
+        return _encode_base58check(
+            version
+            + bytes([depth])
+            + parent_fingerprint
+            + child_number
+            + self._chain_code
+            + key_data
+        )
+
+    def get_xprivate_key(self) -> str:
+        """Return the selected key as an extended private key (xprv or tprv)."""
+
+        return self._extended_key(private=True)
+
+    def get_xpublic_key(self) -> str:
+        """Return the selected key as an extended public key (xpub or tpub)."""
+
+        return self._extended_key(private=False)
