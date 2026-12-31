@@ -58,6 +58,9 @@ class TestHDWalletPassphrase(unittest.TestCase):
                     for hdw in (
                         HDWallet(mnemonic=mnemonic, passphrase="TREZOR", path=path),
                         HDWallet.from_mnemonic(mnemonic, passphrase="TREZOR"),
+                        # the passphrase is the second positional argument
+                        HDWallet.from_mnemonic(mnemonic, "TREZOR"),
+                        HDWallet(None, None, mnemonic, "TREZOR"),
                     ):
                         hdw.from_path(path)
                         self.assertEqual(

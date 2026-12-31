@@ -286,8 +286,8 @@ class HDWallet:
         xprivate_key: Optional[str] = None,
         path: Optional[str] = None,
         mnemonic: Optional[str] = None,
-        check_mnemonic: bool = True,
         passphrase: str = "",
+        check_mnemonic: bool = True,
     ):
         if mnemonic and xprivate_key:
             raise ValueError("Pass either mnemonic or xprivate_key, not both")
@@ -331,12 +331,12 @@ class HDWallet:
 
     @classmethod
     def from_mnemonic(
-        cls, mnemonic: str, check_mnemonic: bool = True, passphrase: str = ""
+        cls, mnemonic: str, passphrase: str = "", check_mnemonic: bool = True
     ):
         """Instantiate from a BIP-39 mnemonic code and an optional passphrase."""
 
         return cls(
-            mnemonic=mnemonic, check_mnemonic=check_mnemonic, passphrase=passphrase
+            mnemonic=mnemonic, passphrase=passphrase, check_mnemonic=check_mnemonic
         )
 
     @classmethod
