@@ -305,6 +305,25 @@ class HDWallet:
         return cls(mnemonic=mnemonic, check_mnemonic=check_mnemonic)
 
     @classmethod
+    def from_seed(cls, seed: Union[str, bytes], path: Optional[str] = None):
+        """Instantiate from a BIP-32 seed (hex string or bytes), for example a
+        BIP-39 seed or the seed of the BIP-32 test vectors."""
+
+        if isinstance(seed, str):
+            seed = h_to_b(seed)
+        # BIP-32 seeds are between 128 and 512 bits
+        if not 16 <= len(seed) <= 64:
+            raise ValueError("A BIP-32 seed has 16 to 64 bytes")
+
+        hdw = cls()
+        hdw._root_private_key, hdw._root_chain_code = _master_key_from_seed(seed)
+        hdw._private_key = hdw._root_private_key
+        hdw._chain_code = hdw._root_chain_code
+        if path is not None:
+            hdw.from_path(path)
+        return hdw
+
+    @classmethod
     def from_xprivate_key(cls, xprivate_key: str, path: Optional[str] = None):
         """Instantiate from an extended private key and derivation path."""
 
