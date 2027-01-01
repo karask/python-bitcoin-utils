@@ -25,6 +25,14 @@ otherwise a ``ValueError`` is raised. This way a typo doesn't silently give anot
 wallet. Use ``HDWallet.from_mnemonic(mnemonic, check_mnemonic=False)`` for a
 mnemonic in another language.
 
+A mnemonic can also have a passphrase, sometimes called the 25th word. It is not
+checked: every passphrase gives a valid but different wallet, so a typo in it opens
+an empty wallet and not an error.
+
+.. code-block:: python
+
+   wallet = HDWallet.from_mnemonic(mnemonic, passphrase="TREZOR")
+
 Creating a Mnemonic
 -------------------
 
