@@ -118,11 +118,7 @@ def generate_mnemonic(words: int = 12) -> str:
 
 
 def _mnemonic_to_seed(mnemonic: str, passphrase: str = "") -> bytes:
-    """Create a BIP-39 seed from a mnemonic.
-
-    The current public wrapper has no passphrase parameter, so callers use the
-    BIP-39 default: an empty passphrase.
-    """
+    """Create a BIP-39 seed from a mnemonic and an optional passphrase."""
 
     password = _normalize_bip39_text(mnemonic).encode("utf-8")
     salt = ("mnemonic" + _normalize_bip39_text(passphrase)).encode("utf-8")
@@ -280,6 +276,9 @@ class HDWallet:
     A mnemonic must be a valid English one, otherwise a ``ValueError`` is raised.
     Pass ``check_mnemonic=False`` for other languages, or for a wallet that was
     created from a text that is not a valid mnemonic.
+
+    The optional BIP-39 ``passphrase`` (sometimes called the 25th word) is
+    used with the mnemonic to create the seed. It is empty by default.
     """
 
     def __init__(
@@ -287,10 +286,13 @@ class HDWallet:
         xprivate_key: Optional[str] = None,
         path: Optional[str] = None,
         mnemonic: Optional[str] = None,
+        passphrase: str = "",
         check_mnemonic: bool = True,
     ):
         if mnemonic and xprivate_key:
             raise ValueError("Pass either mnemonic or xprivate_key, not both")
+        if passphrase and not mnemonic:
+            raise ValueError("A passphrase can only be used with a mnemonic")
 
         self._root_private_key: Optional[bytes] = None
         self._root_chain_code: Optional[bytes] = None
@@ -307,7 +309,7 @@ class HDWallet:
             if check_mnemonic:
                 _check_mnemonic(mnemonic)
             self._root_private_key, self._root_chain_code = _master_key_from_seed(
-                _mnemonic_to_seed(mnemonic)
+                _mnemonic_to_seed(mnemonic, passphrase)
             )
             self._private_key = self._root_private_key
             self._chain_code = self._root_chain_code
@@ -328,10 +330,14 @@ class HDWallet:
             self.from_path(path)
 
     @classmethod
-    def from_mnemonic(cls, mnemonic: str, check_mnemonic: bool = True):
-        """Instantiate from a BIP-39 mnemonic code."""
+    def from_mnemonic(
+        cls, mnemonic: str, passphrase: str = "", check_mnemonic: bool = True
+    ):
+        """Instantiate from a BIP-39 mnemonic code and an optional passphrase."""
 
-        return cls(mnemonic=mnemonic, check_mnemonic=check_mnemonic)
+        return cls(
+            mnemonic=mnemonic, passphrase=passphrase, check_mnemonic=check_mnemonic
+        )
 
     @classmethod
     def from_seed(cls, seed: Union[str, bytes], path: Optional[str] = None):
