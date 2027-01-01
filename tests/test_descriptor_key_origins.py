@@ -69,6 +69,15 @@ class TestDescriptorKeyOrigins(unittest.TestCase):
             parse_descriptor(plain).to_address().to_string(),
         )
 
+    def test_rawtr(self):
+        desc = f"rawtr([deadbeef/86h/0h/0h]{KEY})"
+        parsed = parse_descriptor(desc)
+        self.assertEqual(parsed.to_string(), desc)
+        self.assertEqual(
+            parsed.to_script_pub_key().to_hex(),
+            parse_descriptor(f"rawtr({KEY})").to_script_pub_key().to_hex(),
+        )
+
     def test_invalid(self):
         for key in INVALID_KEYS:
             with self.subTest(key=key):

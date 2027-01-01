@@ -20,10 +20,15 @@ The first version supports fixed public keys and addresses:
 * ``wsh(multi(...))`` and ``wsh(sortedmulti(...))``
 * ``sh(wsh(multi(...)))`` and ``sh(wsh(sortedmulti(...)))``
 * ``tr(KEY)`` for key-path Taproot
+* ``rawtr(KEY)`` for a Taproot output key used as is, with no tweak
 * ``addr(ADDRESS)``
 * ``raw(HEX)``
 
-Xpubs, derivation paths, wildcards, key-origin metadata, Miniscript, Taproot
+Keys can have key origin information, such as
+``[deadbeef/84h/0h/0h]KEY``. It is kept in the descriptor text and does not
+change the script.
+
+Xpubs, derivation paths after the key, wildcards, Miniscript, Taproot
 script trees, ``combo``, MuSig2, and private keys are intentionally not
 supported in this version.
 
