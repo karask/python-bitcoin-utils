@@ -12,7 +12,7 @@
 from bitcoinutils.setup import setup
 from bitcoinutils.utils import to_satoshis
 from bitcoinutils.transactions import Transaction, TxInput, TxOutput, TxWitnessInput
-from bitcoinutils.keys import PrivateKey, P2wshAddress, P2wpkhAddress
+from bitcoinutils.keys import PrivateKey, PublicKey, P2wshAddress, P2wpkhAddress
 from bitcoinutils.script import Script
 
 
@@ -22,13 +22,19 @@ def main():
 
     priv1 = PrivateKey("cN1XE3ESGgdvr4fWsB7L3BcqXncUauF8Fo8zzv4Sm6WrkiGrsxrG")
     priv2 = PrivateKey("cR8AkcbL2pgBswrHp28AftEznHPPLA86HiTog8MpNCibxwrsUcZ4")
+    # only the public key is known for the first of the three keys
+    pub0 = PublicKey(
+        "03e4269ced8bcbfc070abbc4b91f07a9535aaadde7c4e24a3b7071510b7f7fe13f"
+    )
 
+    # 1-of-3 multisig - one of the three signatures is enough to spend
     p2wsh_witness_script = Script(
         [
             "OP_1",
+            pub0.to_hex(),
             priv1.get_public_key().to_hex(),
             priv2.get_public_key().to_hex(),
-            "OP_2",
+            "OP_3",
             "OP_CHECKMULTISIG",
         ]
     )
