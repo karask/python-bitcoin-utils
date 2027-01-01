@@ -246,7 +246,7 @@ class Descriptor:
             return P2wshAddress(
                 script=self._descriptor(0).to_script_pub_key()
             ).to_script_pub_key()
-        if self.name == "tr":
+        if self.name in ("tr", "rawtr"):
             return self.to_address().to_script_pub_key()
         if self.name == "addr":
             return self._address_script_pub_key()
@@ -278,12 +278,16 @@ class Descriptor:
             if not (key.is_compressed() or key.is_x_only()):
                 raise DescriptorError("tr() requires a compressed or x-only public key")
             return key.public_key().get_taproot_address()
+        if self.name == "rawtr":
+            # the key is the output key itself, with no taproot tweak
+            key = self._key(0)
+            return P2trAddress(witness_program=key.hex[-64:])
         if self.name == "addr":
             return _parse_address(self.args[0])  # type: ignore[arg-type]
         raise DescriptorError(f"Unsupported descriptor function: {self.name}")
 
     def _body(self) -> str:
-        if self.name in ("pk", "pkh", "wpkh", "tr"):
+        if self.name in ("pk", "pkh", "wpkh", "tr", "rawtr"):
             return f"{self.name}({self._key(0).to_string()})"
         if self.name in ("sh", "wsh"):
             return f"{self.name}({self._descriptor(0)._body()})"
@@ -407,6 +411,7 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
         "multi",
         "sortedmulti",
         "tr",
+        "rawtr",
         "addr",
         "raw",
     }
@@ -415,7 +420,7 @@ def _build_descriptor(name: str, raw_args: list[object]) -> Descriptor:
             raise NotImplementedError(f"{name}() descriptors are not supported")
         raise DescriptorError(f"Unsupported descriptor function: {name}")
 
-    if name in ("pk", "pkh", "wpkh", "tr"):
+    if name in ("pk", "pkh", "wpkh", "tr", "rawtr"):
         if len(raw_args) != 1 or not isinstance(raw_args[0], str):
             raise DescriptorError(f"{name}() expects exactly one key")
         return Descriptor(name, (_Key.parse(raw_args[0]),))
@@ -493,6 +498,11 @@ def _validate_descriptor(
             raise DescriptorError("tr() is only supported at the top level in v1")
         if not (desc._key(0).is_compressed() or desc._key(0).is_x_only()):
             raise DescriptorError("tr() requires a compressed or x-only public key in v1")
+    elif name == "rawtr":
+        if not is_top_level:
+            raise DescriptorError("rawtr() is only supported at the top level")
+        if not (desc._key(0).is_compressed() or desc._key(0).is_x_only()):
+            raise DescriptorError("rawtr() requires a compressed or x-only public key")
     elif name in ("addr", "raw"):
         if not is_top_level:
             raise DescriptorError(f"{name}() is only supported at the top level")
