@@ -33,6 +33,10 @@ an empty wallet and not an error.
 
    wallet = HDWallet.from_mnemonic(mnemonic, passphrase="TREZOR")
 
+The seed is created from the mnemonic and the passphrase with PBKDF2-HMAC-SHA512.
+Python's ``hashlib.pbkdf2_hmac`` is used when it exists. Where it doesn't, like in
+Pyodide (Python in the browser), a pure Python version gives the same seed.
+
 Creating a Mnemonic
 -------------------
 
