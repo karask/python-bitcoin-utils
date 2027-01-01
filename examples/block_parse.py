@@ -10,6 +10,24 @@ if root_path not in sys.path:
 from bitcoinutils.block import Block
 from bitcoinutils.constants import BLOCK_MAGIC_NUMBER
 
+def read_xor_key(filename):
+    # Bitcoin Core 28.0 and later XOR the block files with the key that is
+    # stored in xor.dat in the same directory
+    xor_path = os.path.join(os.path.dirname(filename), 'xor.dat')
+    if not os.path.exists(xor_path):
+        return b''
+    with open(xor_path, 'rb') as file:
+        return file.read()
+
+def remove_xor(data, key, offset):
+    # offset is the position of data in the file
+    if not any(key):
+        return data
+    start = offset % len(key)
+    pad = (key * (len(data) // len(key) + 2))[start:start + len(data)]
+    result = int.from_bytes(data, 'big') ^ int.from_bytes(pad, 'big')
+    return result.to_bytes(len(data), 'big')
+
 def main():
     if len(sys.argv) != 2:
         print("Usage: python script.py <path_to_blkNNNNN.dat>")
@@ -18,14 +36,18 @@ def main():
     filename = sys.argv[1]
 
     try:
+        xor_key = read_xor_key(filename)
         with open(filename, 'rb') as file:
             block_height = 0
             while True:
                 # Read 8 bytes: 4 for magic number and 4 for block size
+                offset = file.tell()
                 preamble = file.read(8)
-                if len(preamble) < 8:
+                # the space reserved for the next blocks is filled with zeros
+                if len(preamble) < 8 or not any(preamble):
                     print("End of file reached.")
                     break
+                preamble = remove_xor(preamble, xor_key, offset)
 
                 magic, size = struct.unpack('<4sI', preamble)
                 magic_hex = magic.hex()
@@ -40,6 +62,7 @@ def main():
                 if len(block_data) < size:
                     print("Warning: Truncated block data.")
                     break
+                block_data = remove_xor(block_data, xor_key, offset + 8)
 
                 raw_block = preamble + block_data
                 block = Block.from_raw(raw_block)
