@@ -310,6 +310,30 @@ class TestSignAndVerify(unittest.TestCase):
             s = b64encode(bad).decode()
             self.assertFalse(PublicKey.verify_message(self.address, s, self.message))
 
+    def test_from_message_signature_compressed_and_uncompressed(self):
+        set_security_warnings(False)
+        for compressed in (True, False):
+            sig = self.priv.sign_message(self.message, compressed=compressed)
+            assert sig is not None
+            raw_sig = b64decode(sig)
+            if compressed:
+                self.assertIn(raw_sig[0], range(31, 35))
+            else:
+                self.assertIn(raw_sig[0], range(27, 31))
+            recovered = PublicKey.from_message_signature(self.message, raw_sig)
+            self.assertEqual(
+                recovered.to_hex(compressed=compressed),
+                self.pub.to_hex(compressed=compressed),
+            )
+
+    def test_from_message_signature_rejects_invalid_recovery_id(self):
+        raw_sig = b64decode(self.deterministic_signature)
+        for bad_prefix in (26, 35):
+            with self.assertRaises(ValueError):
+                PublicKey.from_message_signature(
+                    self.message, bytes([bad_prefix]) + raw_sig[1:]
+                )
+
     def test_sign_message_warns_by_default(self):
         set_security_warnings(True)
         with self.assertWarnsRegex(RuntimeWarning, "not side-channel hardened"):
