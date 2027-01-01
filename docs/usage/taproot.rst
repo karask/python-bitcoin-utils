@@ -34,6 +34,30 @@ witness stack.
    :language: python
    :linenos:
 
+OP_CODESEPARATOR
+~~~~~~~~~~~~~~~~
+
+A tapscript signature commits to the position of the last ``OP_CODESEPARATOR`` that
+was executed before its ``OP_CHECKSIG`` (BIP-342). Pass it as ``codesep_pos``. The
+position counts opcodes from 0, and a data push counts as one opcode:
+
+.. code-block:: python
+
+   # position:       0        1                    2                   3        4
+   leaf = Script([pub_a, "OP_CHECKSIGVERIFY", "OP_CODESEPARATOR", pub_b, "OP_CHECKSIG"])
+
+   # no OP_CODESEPARATOR was executed before the first signature check
+   sig_a = priv_a.sign_taproot_input(
+       tx, 0, script_pubkeys, amounts, script_path=True, tapleaf_script=leaf
+   )
+   sig_b = priv_b.sign_taproot_input(
+       tx, 0, script_pubkeys, amounts, script_path=True, tapleaf_script=leaf,
+       codesep_pos=2,
+   )
+
+``codesep_pos`` has no effect on key path spends, which have no script. Signing
+with a PSBT always assumes that no ``OP_CODESEPARATOR`` was executed.
+
 With PSBT
 ---------
 

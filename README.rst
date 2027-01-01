@@ -3,7 +3,7 @@ python-bitcoin-utils
 
 This is a bitcoin library that provides tools/utilities to interact with the Bitcoin network. One of the primary goals of the library is to explain the low-level details of Bitcoin. The code is easy to read and properly documented explaining in detail all the thorny aspects of the implementation. It is a low-level library which assumes some high-level understanding of how Bitcoin works. In the future this might change.
 
-The library (v0.8.8) currently supports private/public keys, all type of addresses and creation of any transaction, incl. segwit and taproot, with all SIGHASH types. All script op codes are included. Block parsing is also handled so you can read raw blocks directly. Partially Signed Bitcoin Transactions (PSBT) are supported in both version 0 (BIP-174) and version 2 (BIP-370), which allows several parties to build a transaction together, including taproot inputs with key path and script path spending (BIP-371). A small fixed-key output descriptor module is also included for converting common descriptors such as ``wpkh(KEY)``, ``sh(wpkh(KEY))``, ``wsh(multi(...))``, ``tr(KEY)``, ``addr(ADDRESS)`` and ``raw(HEX)`` into scripts and addresses. Extra functionality will be added continuously and the documentation will be improved as the work progresses.
+The library (v0.8.8) currently supports private/public keys, all type of addresses and creation of any transaction, incl. segwit and taproot, with all SIGHASH types. All script op codes are included. Block parsing is also handled so you can read raw blocks directly. Partially Signed Bitcoin Transactions (PSBT) are supported in both version 0 (BIP-174) and version 2 (BIP-370), which allows several parties to build a transaction together, including taproot inputs with key path and script path spending (BIP-371). A small fixed-key output descriptor module is also included for converting common descriptors such as ``wpkh(KEY)``, ``sh(wpkh(KEY))``, ``wsh(multi(...))``, ``tr(KEY)``, ``addr(ADDRESS)`` and ``raw(HEX)`` into scripts and addresses. Hierarchical Deterministic (HD) wallets can start from a mnemonic, a seed or an extended private key (BIP-32 and BIP-39), new mnemonics can be created and the derived keys can be exported as extended keys (xprv and xpub). Extra functionality will be added continuously and the documentation will be improved as the work progresses.
 
 The API documentation can be build with Sphinx but is also available as a PDF for convenience. One can currently use the library for experimenting and learning the inner workings of Bitcoin. It is not meant for production yet and parts of the API might be updated with new versions.
 
@@ -21,7 +21,7 @@ Private-key warnings are enabled by default on mainnet and can be disabled with 
 Notes
 -----
 * For schnorr, bech32[m], ripemd160 the python Bitcoin Core reference implementations are used.
-* For Hierarchical Deterministic keys we include minimal native BIP-32/BIP-39 functionality to acquire a PrivateKey object that is used throughtout the library.
+* For Hierarchical Deterministic keys we include minimal native BIP-32/BIP-39 functionality to acquire a PrivateKey object that is used throughout the library.
 
 
 
