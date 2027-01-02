@@ -20,6 +20,10 @@ def main():
     # always remember to setup the network
     setup("testnet")
 
+    # Note that this key is only an example, it does not own the output that is
+    # spent below. The signature is valid only for an output that belongs to this
+    # key, so the network will not accept this transaction. To send a real one use
+    # your own key, and the txid, vout and amount of an output that it owns.
     priv0 = PrivateKey("cN1XE3ESGgdvr4fWsB7L3BcqXncUauF8Fo8zzv4Sm6WrkiGrsxrG")
 
     pub = priv0.get_public_key()
