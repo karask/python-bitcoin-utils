@@ -91,6 +91,57 @@ def _y_coordinates(x: int) -> List[int]:
     return [y, p - y]
 
 
+def _recover_public_key(signature: bytes, recid: int, digest: bytes) -> VerifyingKey:
+    """Returns the public key that created a message signature
+
+    An ECDSA signature does not contain the public key, but up to four keys
+    could have created it. The recovery id (0 to 3) says which one it was.
+
+    Raises
+    ------
+    ValueError
+        If no public key can have created the signature
+    """
+
+    # get signature's r and s
+    r, s = sigdecode_string(signature, Secp256k1Params._order)
+    if not (0 < r < Secp256k1Params._order and 0 < s < Secp256k1Params._order):
+        raise ValueError("Invalid signature, r or s is out of range")
+
+    # get R's x coordinate - r is x modulo the order of the curve, so for
+    # recovery ids 2 and 3 the order has to be added back
+    x = r + (recid // 2) * Secp256k1Params._order
+    if x >= Secp256k1Params._p:
+        raise ValueError("Invalid signature, no point R for this recovery ID")
+
+    # get R's y coordinate (y**2 = x**3 + 7)
+    y_values = _y_coordinates(x)
+    if not y_values:
+        raise ValueError("Invalid signature, R is not on the curve")
+    # recovery ids 0 and 2 are for the even y, 1 and 3 for the odd y
+    if (y_values[0] - recid) % 2 == 0:
+        y = y_values[0]
+    else:
+        y = y_values[1]
+
+    # get R (recovered ephemeral key) from x,y
+    R = ellipticcurve.Point(Secp256k1Params._curve, x, y, Secp256k1Params._order)
+
+    # get e (encoded message hash as big integer)
+    e = b_to_i(digest)
+
+    # compute public key Q = r^-1 (sR - eG)
+    # because Point substraction is not defined we will instead use:
+    # Q = r^-1 (sR + (-eG) )
+    minus_e = -e % Secp256k1Params._order
+    inv_r = numbertheory.inverse_mod(r, Secp256k1Params._order)
+    Q = inv_r * (s * R + minus_e * Secp256k1Params._G)
+    if Q == ellipticcurve.INFINITY:
+        raise ValueError("Invalid signature, the public key is the point at infinity")
+
+    return VerifyingKey.from_public_point(Q, curve=SECP256k1)
+
+
 class PrivateKey:
     """Represents an ECDSA private key.
 
@@ -566,8 +617,8 @@ class PublicKey:
     -------
     from_hex(hex_str)
         creates an object from a hex string in SEC format (classmethod)
-    from_message_signature(signature)
-        NO-OP! (classmethod)
+    from_message_signature(message, signature)
+        recovers the public key from a signed message (classmethod)
     verify_message(address, signature, message) (classmethod)
         constructs the public key, confirms the address and
         verifies the signature (classmethod)
@@ -619,6 +670,7 @@ class PublicKey:
             If message is empty when attempting recovery
             If signature is not exactly 65 bytes
             If an invalid recovery ID is detected
+            If no public key can have created the signature
         """
         if hex_str:
             hex_str = hex_str.strip()
@@ -705,10 +757,7 @@ class PublicKey:
             # create message digest
             message_digest = hashlib.sha256(hashlib.sha256(message_magic).digest()).digest()
 
-            recovered_keys = VerifyingKey.from_public_key_recovery_with_digest(
-                signature, message_digest, curve=SECP256k1, hashfunc = hashlib.sha256, sigdecode=sigdecode_string
-            )
-            self.key = recovered_keys[recovery_id]
+            self.key = _recover_public_key(signature, recovery_id, message_digest)
         else:
             raise TypeError("Either 'hex_str' or ('message', 'signature') must be provided.")
 
@@ -832,44 +881,13 @@ class PublicKey:
         message_magic = add_magic_prefix(message)
         message_digest = hashlib.sha256(hashlib.sha256(message_magic).digest()).digest()
 
-        #
-        # use recid, r and s to get the point in the curve
-        #
-
-        # get signature's r and s
-        r, s = sigdecode_string(sig[1:], Secp256k1Params._order)
-        if not (0 < r < Secp256k1Params._order and 0 < s < Secp256k1Params._order):
+        # use recid, r and s to get the public key
+        try:
+            public_key = _recover_public_key(sig[1:], recid, message_digest)
+        except ValueError:
             return False
-
-        # ger R's x coordinate
-        x = r + (recid // 2) * Secp256k1Params._order
-        if x >= Secp256k1Params._p:
-            return False
-
-        # get R's y coordinate (y**2 = x**3 + 7)
-        y_values = _y_coordinates(x)
-        if not y_values:
-            return False
-        if (y_values[0] - recid) % 2 == 0:  # type: ignore
-            y = y_values[0]  # type: ignore
-        else:
-            y = y_values[1]  # type: ignore
-
-        # get R (recovered ephemeral key) from x,y
-        R = ellipticcurve.Point(Secp256k1Params._curve, x, y, Secp256k1Params._order)
-
-        # get e (encoded message hash as big integer)
-        e = b_to_i(message_digest)
-
-        # compute public key Q = r^-1 (sR - eG)
-        # because Point substraction is not defined we will instead use:
-        # Q = r^-1 (sR + (-eG) )
-        minus_e = -e % Secp256k1Params._order
-        inv_r = numbertheory.inverse_mod(r, Secp256k1Params._order)
-        Q = inv_r * (s * R + minus_e * Secp256k1Params._G)
 
         # instantiate the public key and verify message
-        public_key = VerifyingKey.from_public_point(Q, curve=SECP256k1)
         key_hex = b_to_h(public_key.to_string())
         pubkey = PublicKey.from_hex("04" + key_hex)
         try:
