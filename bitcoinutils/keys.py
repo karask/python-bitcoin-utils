@@ -743,11 +743,17 @@ class PublicKey:
             if not signature or len(signature) != 65:
                 raise ValueError("Invalid signature length, must be exactly 65 bytes")
 
-            # The compressed signature is of the format: recovery_id (1 byte) | r (32 bytes) | s (32 bytes)
-            # We subtract the prefix(27) for uncompressed signatures and an additional 4 (31) for compressed signatures to get the recovery id
-            recovery_id = signature[0] - 31
-            if not (0 <= recovery_id <= 3): # A valid recovery ID is between 0 and 3
-                raise ValueError(f"Invalid recovery ID: expected 31-34, got {signature[0]}")
+            # The compact signature is: header (1 byte) | r (32 bytes) | s (32 bytes)
+            # Header is 27-30 for uncompressed keys and 31-34 for compressed keys.
+            prefix = signature[0]
+            if 27 <= prefix <= 30:
+                recovery_id = prefix - 27
+            elif 31 <= prefix <= 34:
+                recovery_id = prefix - 31
+            else:
+                raise ValueError(
+                    f"Invalid recovery ID: expected 27-34, got {prefix}"
+                )
 
             signature = signature[1:] #Remove recovery id from signature
 
@@ -831,11 +837,9 @@ class PublicKey:
 
     @classmethod
     def from_message_signature(cls, message: str, signature: bytes) -> 'PublicKey':
-        """Recovers a public key from a Bitcoin-signed message and a 65-byte compressed signature.
-        """
-        #Note: Only works for compressed signatures because DER encoding does not contain the recovery id
+        """Recovers a public key from a Bitcoin-signed message and a 65-byte
+        compact signature (uncompressed prefix 27-30 or compressed 31-34)."""
         return cls(message=message, signature=signature)
-        # raise BaseException("NO-OP!")
 
     @classmethod
     def verify_message(cls, address: str, signature: str, message: str) -> bool:
