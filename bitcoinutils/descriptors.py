@@ -125,15 +125,41 @@ def _check_descriptor_checksum(desc: str, require: bool) -> bool:
     return _descsum_polymod(symbols) == 1
 
 
+_KEY_ORIGIN_STEP = re.compile(r"[0-9]+['h]?")
+
+
+def _parse_key_origin(origin: str) -> str:
+    """Check BIP-380 key origin information, the text inside the brackets:
+    an 8 hex character fingerprint and derivation steps such as /84h/0'/1."""
+    fingerprint, *steps = origin.split("/")
+    if not re.fullmatch(r"[0-9a-fA-F]{8}", fingerprint):
+        raise DescriptorError(f"Invalid key origin fingerprint: {fingerprint}")
+    for step in steps:
+        if not _KEY_ORIGIN_STEP.fullmatch(step) or int(step.rstrip("'h")) >= 2**31:
+            raise DescriptorError(f"Invalid key origin derivation step: {step}")
+    return origin
+
+
 @dataclass(frozen=True)
 class _Key:
     hex: str
+    # BIP-380 key origin information, kept as it was written
+    origin: Optional[str] = None
 
     @classmethod
     def parse(cls, value: str) -> "_Key":
-        if any(marker in value for marker in ("[", "]", "/", "*")):
+        origin = None
+        if value.startswith("["):
+            end = value.find("]")
+            if end == -1:
+                raise DescriptorError(f"Key origin is not closed: {value}")
+            origin = _parse_key_origin(value[1:end])
+            value = value[end + 1 :]
+        if "[" in value or "]" in value:
+            raise DescriptorError(f"Invalid key origin: {value}")
+        if any(marker in value for marker in ("/", "*")):
             raise NotImplementedError(
-                "Key origins, derivation paths, and ranged keys are not supported"
+                "Derivation paths and ranged keys are not supported"
             )
         if value[:4] in ("xpub", "ypub", "zpub", "tpub", "upub", "vpub"):
             raise NotImplementedError("Extended public keys are not supported")
@@ -150,7 +176,10 @@ class _Key:
             PublicKey(value)
         except Exception as exc:
             raise DescriptorError(f"Invalid public key: {value}") from exc
-        return cls(value.lower())
+        return cls(value.lower(), origin)
+
+    def to_string(self) -> str:
+        return f"[{self.origin}]{self.hex}" if self.origin is not None else self.hex
 
     def public_key(self) -> PublicKey:
         return PublicKey(self.hex)
@@ -259,12 +288,12 @@ class Descriptor:
 
     def _body(self) -> str:
         if self.name in ("pk", "pkh", "wpkh", "tr", "rawtr"):
-            return f"{self.name}({self._key(0).hex})"
+            return f"{self.name}({self._key(0).to_string()})"
         if self.name in ("sh", "wsh"):
             return f"{self.name}({self._descriptor(0)._body()})"
         if self.name in ("multi", "sortedmulti"):
             threshold = self.args[0]
-            keys = ",".join(key.hex for key in self.args[1:])  # type: ignore[union-attr]
+            keys = ",".join(key.to_string() for key in self.args[1:])  # type: ignore[union-attr]
             return f"{self.name}({threshold},{keys})"
         if self.name in ("addr", "raw"):
             return f"{self.name}({self.args[0]})"
